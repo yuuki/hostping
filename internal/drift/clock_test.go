@@ -60,8 +60,8 @@ func TestClockStepsBackAndReturns(t *testing.T) {
 // values from before it stay, a path that is still collecting its reference
 // keeps what it has, the history of a path the topology lacks is not
 // expired, and once the clock is right the run's readings are dropped at
-// once, with a log line: they span less than 2 days, so the clock that took
-// them is the one that was wrong.
+// once, with a log line: they are an unfinished day, which cannot be kept
+// under an earlier date.
 func TestOneRunUnderAClockAhead(t *testing.T) {
 	for _, ahead := range []int{40, 100, 400} {
 		tr := New(testTh, []PathIdent{gpuPath, memPath}, nil, File{})
@@ -104,8 +104,9 @@ func TestOneRunUnderAClockAhead(t *testing.T) {
 		if res.Paths[1].Reason != model.DriftCollectingReference {
 			t.Fatalf("%d days ahead: after the correction the memory path is %s (%s)", ahead, res.Paths[1].Status, res.Paths[1].Reason)
 		}
-		if len(res.Logs) != 1 || !containsAll(res.Logs[0], "dropped 2 daily summaries dated after "+dateOf(dayOf(now)), "they span fewer than 2 days") {
-			t.Fatalf("%d days ahead: logs after the correction = %q", ahead, res.Logs)
+		want := "dropped the unfinished day of 2 paths, dated " + dateOf(dayOf(now)+ahead) + ": the clock now reads " + dateOf(dayOf(now)) + ", and a day that is not over cannot be kept under an earlier date"
+		if len(res.Logs) != 1 || res.Logs[0] != want {
+			t.Fatalf("%d days ahead: logs after the correction = %q, want %q", ahead, res.Logs, want)
 		}
 		g, m = tr.File().Paths[gpuPath.Key], tr.File().Paths[memPath.Key]
 		if len(g.Days) != 20 || len(m.Days) != 6 || g.Open == nil || g.Open.Day != dayOf(now) || m.Open == nil {
@@ -220,16 +221,20 @@ func TestWhatAClockBehindDrops(t *testing.T) {
 	if h := f.Paths["verdict"]; len(h.Days) != 1 || h.Drifted[model.DriftBandwidth] != (Verdict{Since: 100, Threshold: 0.07}) {
 		t.Errorf("days = %+v, verdict = %+v: want the verdict kept, dated no later than the clock", h.Days, h.Drifted)
 	}
-	if len(f.Events) != 1 || f.Events[0].Day != 100 || f.LastDay != 100 {
-		t.Errorf("events = %+v, last day %d", f.Events, f.LastDay)
+	// A software change is not a reading. It is kept, dated the day of the
+	// clock: the stored version is already the new one, so it would never be
+	// recorded again.
+	if len(f.Events) != 2 || f.Events[0].Day != 100 || f.Events[1] != (Event{Day: 100, Component: "kernel", From: "b", To: "c"}) || f.LastDay != 100 {
+		t.Errorf("events = %+v, last day %d: want both changes, dated no later than the clock", f.Events, f.LastDay)
 	}
-	if got := f.daysAfter(100); got != 0 {
-		t.Errorf("%d days still dated after the clock", got)
+	if got := f.newestDay(); got != 100 {
+		t.Errorf("newest day %d, want nothing dated after the clock", got)
 	}
 }
 
-// Readings that span fewer than 2 days after the clock are dropped at once,
-// and 2 days or more make the clock wait.
+// An unfinished day dated after the clock is dropped at once. A finished
+// day dated after it makes the clock wait: one run under a clock that read
+// ahead leaves the first, and runs on two days under it leave the second.
 func TestHowManyDaysAheadMakeAHistory(t *testing.T) {
 	for _, c := range []struct {
 		ahead int // days recorded under the clock that read ahead
@@ -384,7 +389,7 @@ func TestClockBehindKeepsTheDayItReads(t *testing.T) {
 		t.Fatalf("GPU path before the correction: %d days, open %+v", len(g.Days), g.Open)
 	}
 	res := tr.Observe(now, nil, Software{})
-	if len(res.Logs) != 1 || !containsAll(res.Logs[0], "dropped 1 daily summaries dated after "+dateOf(dayOf(now))) {
+	if len(res.Logs) != 1 || !containsAll(res.Logs[0], "dropped the unfinished day of 1 paths, dated "+dateOf(dayOf(now)+1)) {
 		t.Fatalf("logs = %q", res.Logs)
 	}
 	g, m := tr.File().Paths[gpuPath.Key], tr.File().Paths[memPath.Key]
@@ -393,5 +398,157 @@ func TestClockBehindKeepsTheDayItReads(t *testing.T) {
 	}
 	if m == nil || m.Open == nil || m.Open.Day != dayOf(now) || m.Open.Seen != 2 || len(m.Days) != 10 {
 		t.Fatalf("memory path: %+v: want its open day 10 untouched", m)
+	}
+}
+
+// One run under a clock that reads a day or two behind (a boot before time
+// synchronization, the other way round) costs nothing that is finished.
+// Finished days dated after the clock are a history: they may be right and
+// the clock of this run wrong, so nothing is dropped, and nothing is
+// recorded, until the clock is past them or has stayed behind for 2 days.
+func TestOneRunUnderAClockBehind(t *testing.T) {
+	both := func() []Sample {
+		return []Sample{{RNIC: "rnic0", Endpoint: "gpu0", Reading: *reading(1)}, {RNIC: "rnic0", Endpoint: "mem0", Reading: *reading(1)}}
+	}
+	tr := New(testTh, []PathIdent{gpuPath, memPath}, nil, File{})
+	now := start
+	for i := 0; i < 7; i++ {
+		tr.Observe(now, both(), Software{})
+		now = now.Add(24 * time.Hour)
+	}
+	// Day 8: the first run reads nothing cleanly. It closes the seventh day
+	// and forms the reference, which ends yesterday.
+	tr.Observe(now, nil, Software{})
+	before := pathsJSON(t, tr.File())
+	if g := tr.File().Paths[gpuPath.Key]; g.Ref == nil || len(g.Days) != 7 || g.Open != nil {
+		t.Fatalf("before the run: %+v", g)
+	}
+	// One run under a clock two days behind.
+	res := tr.Observe(now.Add(-48*time.Hour), both(), Software{})
+	for _, p := range res.Paths {
+		if p.Status != model.DriftUnknown || p.Reason != model.DriftClockBehind {
+			t.Fatalf("under the clock behind: %s (%s), want unknown (clock_behind)", p.Status, p.Reason)
+		}
+	}
+	if after := pathsJSON(t, tr.File()); after != before {
+		t.Fatalf("one run under a clock 2 days behind changed the history:\n%s\n%s", before, after)
+	}
+	if len(res.Logs) != 1 || !containsAll(res.Logs[0], "is behind the newest day of the history", "nothing is recorded until it is past it") {
+		t.Fatalf("logs = %q", res.Logs)
+	}
+	// The clock is right again: tracking goes on with the reference.
+	res = tr.Observe(now, both(), Software{})
+	g := tr.File().Paths[gpuPath.Key]
+	if g.Ref == nil || len(g.Days) != 7 || g.Open == nil || res.Paths[0].Reason != model.DriftFewRecentDays || len(res.Logs) != 0 {
+		t.Fatalf("after the correction: %s (%s), reference %v, %d days, logs %q", res.Paths[0].Status, res.Paths[0].Reason, g.Ref, len(g.Days), res.Logs)
+	}
+	if tr.File().BehindSince != nil {
+		t.Fatal("the day the clock was first seen behind was kept")
+	}
+}
+
+// A run under a clock that reads yesterday, late on a day that already has
+// readings: the unfinished day cannot be kept under the earlier date, and
+// it is all that goes. The log does not say which clock was wrong, because
+// nothing tells. The software change seen today is kept.
+func TestOneRunUnderAClockBehindTheOpenDay(t *testing.T) {
+	s := newSeries(t)
+	s.days(20, flat)
+	for i := 0; i < 10; i++ {
+		s.observe(reading(1), Software{Kernel: "6.8.0-45-generic"})
+		s.now = s.now.Add(time.Minute)
+	}
+	s.observe(reading(1), Software{Kernel: "6.8.0-48-generic"})
+	today := s.now
+	if h := s.tr.File().Paths[gpuPath.Key]; h.Open == nil || h.Open.Seen != 11 || len(s.tr.File().Events) != 1 {
+		t.Fatalf("today: open %+v, %d events", h.Open, len(s.tr.File().Events))
+	}
+	s.logs = nil
+	s.now = today.Add(-20 * time.Hour)
+	got := s.observe(reading(1), Software{Kernel: "6.8.0-48-generic"})
+	if got.Status != model.DriftStable {
+		t.Fatalf("under the clock behind: %s (%s), want the path judged on its finished days", got.Status, got.Reason)
+	}
+	want := "dropped the unfinished day of 1 paths, dated 2026-03-21: the clock now reads 2026-03-20, and a day that is not over cannot be kept under an earlier date"
+	if len(s.logs) != 1 || s.logs[0] != want {
+		t.Fatalf("logs = %q, want %q", s.logs, want)
+	}
+	f := s.tr.File()
+	if h := f.Paths[gpuPath.Key]; h.Open != nil || len(h.Days) != 20 || h.Ref == nil {
+		t.Fatalf("history: open %+v, %d days: want the 20 finished days and the reference kept, the open day gone", h.Open, len(h.Days))
+	}
+	if len(f.Events) != 1 || f.Events[0] != (Event{Day: dayOf(today) - 1, Component: "kernel", From: "6.8.0-45-generic", To: "6.8.0-48-generic"}) || f.Software.Kernel != "6.8.0-48-generic" {
+		t.Fatalf("events = %+v, kernel %q: want the kernel change kept", f.Events, f.Software.Kernel)
+	}
+	// The clock is right again: the day starts over.
+	s.now = today.Add(time.Hour)
+	s.observe(reading(1), Software{Kernel: "6.8.0-48-generic"})
+	if h := s.tr.File().Paths[gpuPath.Key]; h.Open == nil || h.Open.Day != dayOf(today) || h.Open.Seen != 1 {
+		t.Fatalf("after the correction: open %+v", h.Open)
+	}
+}
+
+// A host reboots into a new kernel, and its first idle run is observed
+// under a clock that reads ahead. The kernel change is recorded with that
+// run. When the clock is corrected and the run's readings are dropped, the
+// change is kept, dated the day of the correction: the stored kernel is
+// already the new one, so it would never be seen as a change again, and the
+// step that follows the update would be reported without it.
+func TestSoftwareChangeSeenUnderAClockAhead(t *testing.T) {
+	tr := New(testTh, []PathIdent{gpuPath}, nil, File{})
+	now := start
+	run := func(at time.Time, level float64, kernel string) Result {
+		return tr.Observe(at, []Sample{{RNIC: "rnic0", Endpoint: "gpu0", Reading: *reading(level)}}, Software{Kernel: kernel})
+	}
+	for i := 0; i < 20; i++ {
+		run(now, 1, "6.8.0-45-generic")
+		now = now.Add(24 * time.Hour)
+	}
+	res := run(now.Add(72*time.Hour), 0.92, "6.8.0-48-generic")
+	if ev := tr.File().Events; len(ev) != 1 || ev[0].Day != dayOf(now)+3 || len(res.Logs) != 1 {
+		t.Fatalf("first run after the reboot: events %+v, logs %q", ev, res.Logs)
+	}
+	for i := 0; i < 12; i++ {
+		res = run(now, 0.92, "6.8.0-48-generic")
+		if i == 0 {
+			if ev := tr.File().Events; len(ev) != 1 || ev[0] != (Event{Day: dayOf(now), Component: "kernel", From: "6.8.0-45-generic", To: "6.8.0-48-generic"}) {
+				t.Fatalf("after the correction: events %+v, want the change kept and dated today", ev)
+			}
+		}
+		now = now.Add(24 * time.Hour)
+	}
+	want := []model.DriftSoftwareChange{{On: "2026-03-21", Component: "kernel", From: "6.8.0-45-generic", To: "6.8.0-48-generic"}}
+	if res.Summary.Drifted != 1 || len(res.Summary.SoftwareChanges) != 1 || res.Summary.SoftwareChanges[0] != want[0] {
+		t.Fatalf("12 days later: %d drifted, software changes %+v: want the step reported with the kernel change", res.Summary.Drifted, res.Summary.SoftwareChanges)
+	}
+	if f := res.Summary.Findings[0]; f.Shape != model.DriftShapeStep || f.StepOn != "2026-03-21" {
+		t.Fatalf("finding: shape %s on %s", f.Shape, f.StepOn)
+	}
+}
+
+// When finished days dated after the clock are dropped after the two days,
+// the software changes recorded with them are kept as well.
+func TestSoftwareChangeOfDroppedDays(t *testing.T) {
+	s := newSeries(t)
+	for i := 0; i < 20; i++ {
+		s.observe(reading(1), Software{Kernel: "6.8.0-45-generic"})
+		s.now = s.now.Add(24 * time.Hour)
+	}
+	good := s.now
+	s.now = good.AddDate(0, 6, 0)
+	for i := 0; i < 3; i++ {
+		s.observe(reading(1), Software{Kernel: "6.8.0-48-generic"})
+		s.now = s.now.Add(24 * time.Hour)
+	}
+	s.now = good
+	for i := 0; i < 3; i++ {
+		s.observe(reading(1), Software{Kernel: "6.8.0-48-generic"})
+		s.now = s.now.Add(24 * time.Hour)
+	}
+	if !s.logged("the clock has stayed behind them for 2 days") {
+		t.Fatalf("the days ahead were not dropped: %q", s.logs)
+	}
+	if ev := s.tr.File().Events; len(ev) != 1 || ev[0].Day != dayOf(good)+2 || ev[0].To != "6.8.0-48-generic" {
+		t.Fatalf("events = %+v, want the kernel change kept, dated the day the days were dropped", ev)
 	}
 }

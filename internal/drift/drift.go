@@ -88,10 +88,8 @@ const (
 	// lack a path before its history is dropped. Until then it is kept, in
 	// case the device comes back.
 	staleDays = 90
-	// healDays is how many days a clock must hold before it is trusted over
-	// the dates of the history: readings dated after the clock are dropped
-	// at once when they span fewer days than this, and otherwise once the
-	// clock has stayed behind them for this many days.
+	// healDays is how many days a clock must stay behind the finished days
+	// of the history before it is trusted over them, and they are dropped.
 	healDays = 2
 	// MaxPaths bounds the paths of one history, stale ones included.
 	MaxPaths = 2048
@@ -399,14 +397,19 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 }
 
 // clockBehind reports whether the clock, at day, reads earlier than what
-// the history holds and nothing may be recorded under it. It decides which
-// of the two is wrong by which has held for longer.
+// the history holds and nothing may be recorded under it. One of the two is
+// wrong, and nothing in a single run says which.
 //
-// Readings dated after day that span fewer than healDays days were taken
-// under a clock that read ahead for a short while (a boot before time
-// synchronization): they are dropped at once. More than that is a history,
-// and the clock is the suspect (an RTC that lost its battery): nothing is
-// recorded until the clock is past it, or has stayed behind it for
+// When only unfinished days are dated after the clock, they go at once and
+// tracking goes on: a day that is not over cannot be continued under an
+// earlier date, and what it holds is one day's readings at most. This is
+// what a run or two under a clock that read ahead leave behind (a boot
+// before time synchronization).
+//
+// Finished days dated after the clock are a history, and may be right: the
+// clock of this run may be the one that is wrong (an RTC that lost its
+// battery, a boot that reads a day behind). Nothing is recorded and nothing
+// is dropped until the clock is past them, or has stayed behind them for
 // healDays days, when what is dated after it is dropped after all. The day
 // it was first seen behind is kept in the history, so that the wait does
 // not start over with every restart of the daemon.
@@ -416,22 +419,26 @@ func (t *Tracker) clockBehind(day int, res *Result) bool {
 		t.f.BehindSince = nil
 		return false
 	}
-	reason := fmt.Sprintf("they span fewer than %d days, so the clock read ahead when they were taken", healDays)
-	if t.f.daysAfter(day) >= healDays {
-		if t.f.BehindSince == nil || day < *t.f.BehindSince {
-			since := day
-			t.f.BehindSince = &since
-			res.Logs = append(res.Logs, fmt.Sprintf("the clock (%s) is behind the newest day of the history (%s): nothing is recorded until it is past it, and after %d days behind the days after it are dropped",
-				dateOf(day), dateOf(newest), healDays))
-		}
-		if day-*t.f.BehindSince < healDays {
-			return true
-		}
-		reason = fmt.Sprintf("the clock has stayed behind them for %d days", healDays)
+	if t.f.newestClosedDay() <= day {
+		n := t.f.dropOpenAfter(day)
+		t.f.redate(day)
+		t.f.BehindSince = nil
+		res.Logs = append(res.Logs, fmt.Sprintf("dropped the unfinished day of %d paths, dated %s: the clock now reads %s, and a day that is not over cannot be kept under an earlier date",
+			n, dateOf(newest), dateOf(day)))
+		return false
+	}
+	if t.f.BehindSince == nil || day < *t.f.BehindSince {
+		since := day
+		t.f.BehindSince = &since
+		res.Logs = append(res.Logs, fmt.Sprintf("the clock (%s) is behind the newest day of the history (%s): nothing is recorded until it is past it, and after %d days behind the days after it are dropped",
+			dateOf(day), dateOf(newest), healDays))
+	}
+	if day-*t.f.BehindSince < healDays {
+		return true
 	}
 	days, reset := t.f.dropAfter(day)
-	res.Logs = append(res.Logs, fmt.Sprintf("dropped %d daily summaries dated after %s, and the reference of %d paths that reaches past it: %s",
-		days, dateOf(day), reset, reason))
+	res.Logs = append(res.Logs, fmt.Sprintf("dropped %d daily summaries dated after %s, and the reference of %d paths that reaches past it: the clock has stayed behind them for %d days",
+		days, dateOf(day), reset, healDays))
 	t.f.BehindSince = nil
 	return false
 }
@@ -985,11 +992,8 @@ func shapeOf(s signal, ds []Day, change float64) (model.DriftShape, int) {
 // newestDay is the latest day the history holds a reading of; 0 when it
 // holds none.
 func (f *File) newestDay() int {
-	newest := 0
+	newest := f.newestClosedDay()
 	for _, h := range f.Paths {
-		if n := len(h.Days); n > 0 && h.Days[n-1].Day > newest {
-			newest = h.Days[n-1].Day
-		}
 		if h.Open != nil && h.Open.Day > newest {
 			newest = h.Open.Day
 		}
@@ -997,26 +1001,56 @@ func (f *File) newestDay() int {
 	return newest
 }
 
-// daysAfter is how many distinct days after day the history holds a reading
-// of.
-func (f *File) daysAfter(day int) int {
-	after := map[int]bool{}
+// newestClosedDay is the latest finished day the history holds; 0 when it
+// holds none.
+func (f *File) newestClosedDay() int {
+	newest := 0
 	for _, h := range f.Paths {
-		for i := len(h.Days) - 1; i >= 0 && h.Days[i].Day > day; i-- {
-			after[h.Days[i].Day] = true
-		}
-		if h.Open != nil && h.Open.Day > day {
-			after[h.Open.Day] = true
+		if n := len(h.Days); n > 0 && h.Days[n-1].Day > newest {
+			newest = h.Days[n-1].Day
 		}
 	}
-	return len(after)
+	return newest
 }
 
-// dropAfter removes what the history dates after day: daily values, open
-// days and software events, and the whole history of a path whose reference
+// dropOpenAfter removes the unfinished days dated after day and returns how
+// many paths had one.
+func (f *File) dropOpenAfter(day int) int {
+	n := 0
+	for _, h := range f.Paths {
+		if h.Open != nil && h.Open.Day > day {
+			h.Open = nil
+			n++
+		}
+	}
+	return n
+}
+
+// redate moves what the history dates after day, and is not a reading, back
+// to day: the software changes, the days the verdicts began and the day of
+// the last run. A software change is not dropped with the readings of the
+// run that saw it. The stored version is already the new one, so the change
+// would never be recorded again, and a drift that follows the update would
+// be reported without it. It was seen no later than now, so day is the best
+// date there is for it.
+func (f *File) redate(day int) {
+	for i := range f.Events {
+		f.Events[i].Day = min(f.Events[i].Day, day)
+	}
+	for _, h := range f.Paths {
+		for s, v := range h.Drifted {
+			v.Since = min(v.Since, day)
+			h.Drifted[s] = v
+		}
+	}
+	f.LastDay = min(f.LastDay, day)
+}
+
+// dropAfter removes the readings the history dates after day: daily values
+// and unfinished days, and the whole history of a path whose reference
 // reaches past day, since its days cannot be told apart any more. What is
-// dated day itself stays. It returns how many daily values and references
-// went.
+// dated day itself stays, and what is not a reading is moved to day
+// (redate). It returns how many daily values and references went.
 func (f *File) dropAfter(day int) (days, refs int) {
 	for _, h := range f.Paths {
 		if h.Ref != nil && h.Ref.To > day {
@@ -1040,18 +1074,7 @@ func (f *File) dropAfter(day int) (days, refs int) {
 			h.Open = nil
 			days++
 		}
-		for s, v := range h.Drifted {
-			v.Since = min(v.Since, day)
-			h.Drifted[s] = v
-		}
 	}
-	keep := f.Events[:0]
-	for _, e := range f.Events {
-		if e.Day <= day {
-			keep = append(keep, e)
-		}
-	}
-	f.Events = keep
-	f.LastDay = min(f.LastDay, day)
+	f.redate(day)
 	return days, refs
 }
