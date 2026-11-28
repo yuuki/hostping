@@ -472,3 +472,74 @@ func TestDaemonReportsAnUncorrectableErrorOnALinkWithAStandingCause(t *testing.T
 		t.Fatalf("hostping.pcie.link.errors{pcie.rnic0,uncorrectable} = %d, want 1", n)
 	}
 }
+
+// A poll that fails cannot settle a held idle-mode report, so it holds the
+// passive report back too, for a minute at most. When the polls recover
+// within that minute the idle report names the cause, once. When they keep
+// failing, the passive report is written after the minute.
+func TestDaemonHoldsThePassiveReportWhileThePollsFailBriefly(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failing time.Duration
+		// passive is whether a passive report is written while the polls
+		// fail.
+		passive bool
+	}{
+		{"the polls fail for 40 s", 40 * time.Second, false},
+		{"the polls fail for 90 s", 90 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := passiveConfig()
+			cfg.PCIeInterval = time.Second
+			// The second idle run starts on the poll that closes the first
+			// window, the one the Surprise Down is counted in.
+			cfg.IdleInterval = 59 * time.Second
+			ld := newLinkDaemon(t, cfg, false)
+			ld.run(30 * time.Second)
+			ld.port.Uncorrectable[pci.AERSDES]++
+			if got := ld.run(31 * time.Second); len(got) != 0 {
+				t.Fatalf("reports %+v before the second idle run is settled", got)
+			}
+			held := ld.clk
+			if !ld.pending.held {
+				t.Fatal("the second idle run's report is not held")
+			}
+
+			// rnic0 leaves the bus: every poll fails.
+			ld.gone = true
+			got := ld.run(tc.failing)
+			if !tc.passive {
+				if len(got) != 0 {
+					t.Fatalf("reports %+v while the polls failed for %v with an idle report held", got, tc.failing)
+				}
+			} else {
+				if len(got) != 1 || got[0].Trigger != model.TriggerPassive || got[0].at.Sub(held) != passiveHoldLimit {
+					t.Fatalf("reports %+v while the polls failed for %v, want the passive report %v after the idle report was held", got, tc.failing, passiveHoldLimit)
+				}
+				if _, ok := causeOf(got[0].Report, model.CausePCIeLinkErrors); !ok {
+					t.Fatalf("passive report %+v does not name the Surprise Down", got[0].Report)
+				}
+			}
+
+			// It comes back: the held report is settled and names the cause
+			// its run was handed.
+			ld.gone = false
+			got = ld.run(10 * time.Second)
+			idle := 0
+			for _, rep := range got {
+				if _, ok := causeOf(rep.Report, model.CausePCIeLinkErrors); !ok {
+					continue
+				}
+				if rep.Trigger != model.TriggerIdle {
+					t.Fatalf("a %s report names the cause after the polls recovered: %+v", rep.Trigger, rep.Report)
+				}
+				idle++
+			}
+			// After 90 s the next idle run is due as well, and names the
+			// cause like the held one.
+			if idle < 1 || (!tc.passive && idle != 1) {
+				t.Fatalf("%d idle reports name the cause after the polls recovered, want the held one: %+v", idle, got)
+			}
+		})
+	}
+}

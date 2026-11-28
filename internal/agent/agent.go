@@ -266,7 +266,17 @@ type daemon struct {
 	// end of a run the monitor's cooldowns count from and the pace of the
 	// passive reports are read on the clock the polls are.
 	now func() time.Time
+	// heldAt is when the idle-mode report in pending was held.
+	heldAt time.Time
 }
+
+// passiveHoldLimit is how long a held idle-mode report puts a passive report
+// off while the polls fail. A poll that succeeds settles the held report
+// within a poll or two, and that report names the passive causes its run was
+// handed; a passive report written meanwhile would say them twice. Polls
+// that fail settle nothing, so after this long the passive report is written
+// all the same.
+const passiveHoldLimit = time.Minute
 
 // tick is one --metric-interval of the loop: a monitor poll, the held
 // idle-mode report it settles, and the engine run it starts, if any. It
@@ -284,11 +294,13 @@ func (d *daemon) tick(ctx context.Context) bool {
 		// The passive PCIe reading does not stand on what failed, and may be
 		// what explains it: an RNIC whose link went down leaves the bus, and
 		// every poll fails on its counters from then on. A held idle-mode
-		// report does not put the passive one off here: only a poll that
-		// succeeds settles it, and nothing says when one will.
+		// report puts the passive one off here too, but not for long: only
+		// a poll that succeeds settles it, and nothing says when one will.
 		d.tel.RecordPCIe(ctx, dec.PCIe)
 		d.passive.observe(dec.PCIe)
-		d.reportPassive(ctx, dec)
+		if !d.pending.held || d.now().Sub(d.heldAt) >= passiveHoldLimit {
+			d.reportPassive(ctx, dec)
+		}
 		return true
 	}
 	d.live.Polled()
@@ -378,6 +390,7 @@ func (d *daemon) tick(ctx context.Context) bool {
 		// the run: held until a clean poll after it confirms the host is
 		// still idle.
 		d.pending.hold(rep, before)
+		d.heldAt = end
 		return true
 	}
 	d.ps.otherRun(d.eng, before, rep)
