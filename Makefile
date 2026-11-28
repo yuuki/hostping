@@ -184,12 +184,13 @@ fmt:
 	cd zig && $(ZIG) fmt src
 
 # Lint (actionlint) and audit (zizmor) the GitHub Actions workflows. Without
-# GH_TOKEN zizmor runs its offline audits only; CI sets it.
+# GH_TOKEN (or with GH_TOKEN= on the command line) zizmor runs its offline
+# audits only; CI sets it.
 # gh-actions-lock checks that .github/workflows/actions.lock pins every
 # action the workflows use; with GH_TOKEN it also verifies each pin upstream.
 lint-actions:
 	$(ACTIONLINT)
-	$(ZIZMOR) $(if $(GH_TOKEN),,--offline) .
+	$(if $(GH_TOKEN),$(ZIZMOR) .,env -u GH_TOKEN $(ZIZMOR) --offline .)
 	$(GH_ACTIONS_LOCK) $(if $(GH_TOKEN),--verify,--verify-local)
 
 # Pin the actions in .github/workflows/actions.lock after a `uses:` changed,
