@@ -19,8 +19,12 @@ becomes the notes of its GitHub Release (see
   worse than its reference, or three times its day-to-day scatter if that is
   more. The threshold is computed from the last 30 idle days with every run.
   Movement between a healthy and a degraded level does not count as
-  scatter, so a device that is degraded on some days and fine on others
-  does not raise its own threshold. The path is `stable` again when that
+  scatter while the loss is large against the scatter of the healthy days
+  (about 12 times it to be reported, 9 times to stay reported), so a device
+  that is degraded on some days and fine on others does not raise its own
+  threshold then. Where the healthy days scatter by 2% or more it does: a
+  path that reads 15% low on two days in three is reported on about half of
+  the days only. The path is `stable` again when that
   median is back inside half the threshold and at most one of those days
   still reads worse by the whole threshold. Until it has been
   read on 7 idle days and 3 more it is `unknown`, with the reason. A finding

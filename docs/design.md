@@ -1085,7 +1085,15 @@ What these choices cost:
   on a share of days that grows to 70% is `drifted` on 58% of the days once
   the share has grown, and its verdict is taken back 1.4 times in 80 days.
   With the threshold frozen it stayed reported on 78% of them: this is what
-  not freezing the threshold costs. And a degradation without levels, a
+  not freezing the threshold costs. A second series, measured apart from
+  the one above, puts the loss on 65% of the days from the start. The share
+  of days on which the path is `drifted`, by the loss and by the scatter of
+  the healthy days (0.5%, 1%, 2%, 3%): a loss of 15% gives 97%, 94%, 48%
+  and 18%; a loss of 10% gives 97%, 71%, 16% and 5%; a loss of 8% gives
+  95%, 49%, 8% and 2%. From a scatter of 2% on, this is about what the
+  first form gave (48%, 25% and 13% at 2%). A loss that stays is not
+  affected: with a scatter of 2%, a step of 8% is `drifted` on every day.
+  And a degradation without levels, a
   loss that is different every day and spread evenly from none to much, has
   no days that sit together: it reads as a noisy path, and is reported only
   when its median passes three times its day-to-day scatter.

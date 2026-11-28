@@ -1528,8 +1528,20 @@ What to expect:
 - **A path that scatters needs more.** Its threshold is three times its
   day-to-day scatter when that is more than `--drift-th`. It is computed
   from the last 30 idle days with every run, and exported per signal
-  (below). Movement between a healthy and a degraded level is not scatter:
-  a device that is degraded on some days does not raise its own threshold.
+  (below). Movement between a healthy and a degraded level is not scatter
+  as long as the loss is large against the scatter of the healthy days:
+  about 12 times it to be reported, 9 times to stay reported. A device that
+  is degraded on some days does not raise its own threshold then.
+- **On a noisy path, a loss that comes and goes is found poorly.** When the
+  healthy days scatter by 2% or more, the days of the loss raise the
+  threshold after all. A path that reads 15% low on two days in three is
+  then `drifted` on about half of the days, and at 3% on a fifth of them.
+  The log says `is no longer counted as drifted`, with the threshold the
+  path is now held against, while the path still reads low. A loss that
+  stays is not affected: with the same scatter a step of 8% is reported on
+  every day. Read the exported threshold next to the change ratio to see
+  which case a path is in
+  ([On synthetic series](design.md#on-synthetic-series)).
 - **A healthy path is reported now and then.** Its reference week happened
   to be good, or its scatter was underestimated for a few days. Such a
   report ends by itself, usually within a week
