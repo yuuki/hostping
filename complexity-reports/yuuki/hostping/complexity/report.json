@@ -1,9 +1,9 @@
 {
   "repository": "yuuki/hostping/complexity",
   "ref": "refs/heads/main",
-  "commit": "e3ddcc8548fdc5ea3a29ab91aea549c3019655fb",
+  "commit": "5a4c4e854ba2d81f16095a8043efdf217dda3959",
   "base_ref": "refs/heads/main",
-  "timestamp": "2026-11-17T08:28:14.698458431Z",
+  "timestamp": "2026-11-28T07:21:56.345365272Z",
   "custom_metrics": [
     {
       "key": "code_complexity",
