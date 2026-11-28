@@ -257,9 +257,15 @@ func TestRunIdleGateTimeout(t *testing.T) {
 // its process group is killed once it has been waited for, and its answer
 // stands. That holds when the timeout passes while the child still holds
 // stderr open after the gate exited: the gate answered in time.
+//
+// The short timeout must pass after the gate exited and before the child's
+// stderr closes, idleGateWaitDelay after that exit. Any timeout below
+// idleGateWaitDelay passes before the stderr closes, so it is set just below
+// it, which leaves the gate the most time to start and exit on a loaded
+// machine.
 func TestRunIdleGateReapsChildren(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	for _, timeout := range []time.Duration{5 * time.Second, idleGateWaitDelay / 5} {
+	for _, timeout := range []time.Duration{5 * time.Second, idleGateWaitDelay * 9 / 10} {
 		for code, want := range map[int]string{0: "", 1: telemetry.GateDenied, 2: telemetry.GateError} {
 			gate := writeGate(t, fmt.Sprintf("sleep 30 &\necho $! > %s\nexit %d", pidFile, code))
 			start := time.Now()
@@ -280,17 +286,18 @@ func TestRunIdleGateReapsChildren(t *testing.T) {
 			if _, err := fmt.Sscan(string(b), &pid); err != nil {
 				t.Fatal(err)
 			}
-			if !processGone(pid, 2*time.Second) {
+			if !processGone(pid, 10*time.Second) {
 				t.Fatalf("exit %d, timeout %v: child %d still running after the gate returned", code, timeout, pid)
 			}
 		}
 	}
 }
 
-// The timeout and error lines quote stderr too.
+// The timeout and error lines quote stderr too. The timeout leaves the gate
+// time to start and write stderr on a loaded machine.
 func TestRunIdleGateTimeoutQuotesStderr(t *testing.T) {
 	gate := writeGate(t, "echo 'slurmctld unreachable' >&2\nsleep 30")
-	out := runIdleGate(context.Background(), gate, 200*time.Millisecond)
+	out := runIdleGate(context.Background(), gate, 3*time.Second)
 	if out.reason != telemetry.GateTimeout || !strings.Contains(out.detail, "slurmctld unreachable") {
 		t.Fatalf("hung gate: %+v, want timeout quoting stderr", out)
 	}

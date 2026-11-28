@@ -185,7 +185,7 @@ type Config struct {
 	// MetricsVerbDurations exports hostping.verb.duration. Its 2-3 series per
 	// RNIC→endpoint path grow with RNICs × endpoints, so a host with many
 	// RNICs can turn it off; the probes still time the verbs, and the report
-	// and the gpu_slow_mr_reg diagnosis keep using them.
+	// and the gpu_mr_registration_slow diagnosis keep using them.
 	MetricsVerbDurations bool
 
 	// MetricsSet / OTLPSet record that the user asked for an exporter explicitly
@@ -318,7 +318,7 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.Var((*priorityList)(&c.LosslessPriorities), "lossless-priorities", "802.1p priorities PFC protects, comma-separated (e.g. 3); per-priority drop counters on any other priority (rx_prio0_buf_discard) start no busy run and are reported as the advisory rnic_lossy_class_discards (empty: every priority counts)")
 	fs.StringVar(&c.PrometheusAddr, "metrics", c.PrometheusAddr, "Prometheus /metrics listen address (empty to disable; one-shot runs listen only when this flag is given)")
 	fs.StringVar(&c.MetricsWebConfig, "metrics-web-config", c.MetricsWebConfig, "Prometheus exporter-toolkit web config file enabling TLS and/or basic auth on the --metrics listener (empty: plain HTTP)")
-	fs.BoolVar(&c.MetricsVerbDurations, "metrics-verb-durations", c.MetricsVerbDurations, "export hostping.verb.duration (2-3 series per RNIC→endpoint path); false drops the series from /metrics and OTLP, while reports and the gpu_slow_mr_reg diagnosis keep the timings")
+	fs.BoolVar(&c.MetricsVerbDurations, "metrics-verb-durations", c.MetricsVerbDurations, "export hostping.verb.duration (2-3 series per RNIC→endpoint path); false drops the series from /metrics and OTLP, while reports and the gpu_mr_registration_slow diagnosis keep the timings")
 	fs.StringVar(&c.OTLPEndpoint, "otlp", c.OTLPEndpoint, "OTLP gRPC endpoint (or OTEL_EXPORTER_OTLP_ENDPOINT): host:port, or http:// (plaintext) / https:// (TLS) URL")
 	fs.BoolVar(&c.OTLPInsecure, "otlp-insecure", c.OTLPInsecure, "plaintext OTLP for a host:port endpoint (unset: OTEL_EXPORTER_OTLP_INSECURE, else plaintext for loopback and TLS with the system roots otherwise)")
 	fs.DurationVar(&c.IdleInterval, "idle-interval", c.IdleInterval, "idle-host full-mesh interval")

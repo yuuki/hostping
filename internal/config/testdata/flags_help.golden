@@ -45,7 +45,7 @@
   -metrics string
     	Prometheus /metrics listen address (empty to disable; one-shot runs listen only when this flag is given) (default ":9464")
   -metrics-verb-durations
-    	export hostping.verb.duration (2-3 series per RNIC→endpoint path); false drops the series from /metrics and OTLP, while reports and the gpu_slow_mr_reg diagnosis keep the timings (default true)
+    	export hostping.verb.duration (2-3 series per RNIC→endpoint path); false drops the series from /metrics and OTLP, while reports and the gpu_mr_registration_slow diagnosis keep the timings (default true)
   -metrics-web-config string
     	Prometheus exporter-toolkit web config file enabling TLS and/or basic auth on the --metrics listener (empty: plain HTTP)
   -mutual-infiniband

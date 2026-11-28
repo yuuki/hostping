@@ -6,7 +6,7 @@
 - Errors wrap only their sentinel with `%w` and format the cause with `%v` (`"%w: %s: %v"`), so `errors.Is` sees the classification, not the cause.
 - Label values built from discovered strings (sysfs device and netdev names) go through `orUnknown` in `internal/telemetry`.
 - Tests never need an RNIC, a GPU or root; pure Zig logic goes in files that `zig build test` covers without ibverbs (`zig/src/root_test.zig`).
-- The idle gate's process-group tests can flake on a heavily loaded machine; re-run them in isolation before concluding.
+- The idle gate's process-group tests count a killed child as gone once it is a zombie (PID 1 may reap it late) and wait for it up to 10s; one case still needs the gate script to start and exit within 0.9s, so a timeout there on an overloaded machine is a re-run in isolation, not a defect.
 
 ## Compatibility contracts
 - Metric names, units, labels and status codes: `internal/telemetry`, `docs/metrics.md`.
