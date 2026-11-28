@@ -483,51 +483,56 @@ func TestPCIeWatchBurstsThatAreNoVerdict(t *testing.T) {
 // and the burst alone puts the windows beyond chance. The burst is left out
 // of the judgement, and what remains is a link within its budget.
 func TestPCIeWatchOneBurstNearTheBudgetIsOnlyAHint(t *testing.T) {
-	s := newLinkScript(t, 1e-12)
-	s.sample(0)
 	background := func(i int) uint64 {
 		if i%3 == 2 {
 			return 18 // over the budget of 16
 		}
 		return 12 // 14 a minute across three windows
 	}
-	for i := 0; i < 60; i++ {
-		if s.minute(background(i)); s.state() != "" {
-			t.Fatalf("window %d of the background: %+v", i+1, s.last.Findings)
+	// A burst falls into one window, or across the boundary of two.
+	for _, width := range []int{1, 2} {
+		s := newLinkScript(t, 1e-12)
+		s.sample(0)
+		for i := 0; i < 60; i++ {
+			if s.minute(background(i)); s.state() != "" {
+				t.Fatalf("window %d of the background: %+v", i+1, s.last.Findings)
+			}
 		}
-	}
-	for _, bursts := range []int{1, 2} {
-		for b := 0; b < bursts; b++ {
-			s.minute(100_000)
-			for i := 0; i < 5; i++ {
+		// burst is one burst and the five windows of background after it.
+		burst := func() {
+			for w := 0; w < width; w++ {
+				s.minute(100_000)
+			}
+			for i := 0; i < 6-width; i++ {
 				s.minute(background(i))
 			}
 		}
-		for i := 0; i < model.PCIeRecentWindows-6*bursts; i++ {
-			s.minute(background(i))
-			f := s.last.Findings
-			if s.state() != model.PCIeLinkSuspect || f[0].OverBudgetRuns < model.PCIeSustainWindows {
-				t.Fatalf("%d burst(s), window %d after: %+v, want a suspect although the link was over its budget at %d separate times and more", bursts, i+1, f, model.PCIeSustainWindows)
+		for _, bursts := range []int{1, 2} {
+			for b := 0; b < bursts; b++ {
+				burst()
+			}
+			for i := 0; i < model.PCIeRecentWindows-6*bursts; i++ {
+				s.minute(background(i))
+				f := s.last.Findings
+				if s.state() != model.PCIeLinkSuspect || f[0].OverBudgetRuns < model.PCIeSustainWindows {
+					t.Fatalf("%d burst(s) of %d window(s), window %d after: %+v, want a suspect although the link was over its budget at %d separate times and more", bursts, width, i+1, f, model.PCIeSustainWindows)
+				}
+			}
+			// No burst is looked back on any more: the finding ends.
+			for i := 0; i < 6*bursts; i++ {
+				s.minute(background(i))
+			}
+			if s.state() != "" {
+				t.Fatalf("%d burst(s) of %d window(s): finding %+v still stands when no burst is looked back on", bursts, width, s.last.Findings)
 			}
 		}
-		// The first burst is no longer looked back on: with one burst the
-		// finding ends, and so it does when the second has gone too.
-		for i := 0; i < 6*bursts; i++ {
-			s.minute(background(i))
+		// A third burst within the 30 windows is the verdict.
+		for b := 0; b < 3; b++ {
+			burst()
 		}
-		if s.state() != "" {
-			t.Fatalf("%d burst(s): finding %+v still stands when no burst is looked back on", bursts, s.last.Findings)
+		if s.state() != model.PCIeLinkSustained {
+			t.Fatalf("three bursts of %d window(s): state %q, want sustained", width, s.state())
 		}
-	}
-	// A third burst within the 30 windows is the verdict.
-	for b := 0; b < 3; b++ {
-		s.minute(100_000)
-		for i := 0; i < 5; i++ {
-			s.minute(background(i))
-		}
-	}
-	if s.state() != model.PCIeLinkSustained {
-		t.Fatalf("three bursts: state %q, want sustained", s.state())
 	}
 }
 
