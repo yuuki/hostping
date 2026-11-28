@@ -1522,23 +1522,36 @@ What to expect:
 - **A verdict moves once a day at most.** It is formed from daily medians.
   A path is `drifted` when the median of its last 7 idle days reads
   `--drift-th` (default 5%) worse than its reference on bandwidth, latency
-  p50 or latency p99. It is `stable` again when at most one of those days
-  still reads worse by half the threshold it drifted at.
+  p50 or latency p99. It is `stable` again when that median is back inside
+  half the threshold and at most one of those days still reads worse by the
+  whole threshold.
 - **A path that scatters needs more.** Its threshold is three times its
-  day-to-day scatter when that is more than `--drift-th`. Only scatter that
-  shows on the better side of the path counts. Days that only ever read
-  worse are degradation, not scatter, however much they move. The threshold
-  in force is exported per signal (below).
+  day-to-day scatter when that is more than `--drift-th`. It is computed
+  from the last 30 idle days with every run, and exported per signal
+  (below). Movement between a healthy and a degraded level is not scatter:
+  a device that is degraded on some days does not raise its own threshold.
+- **A healthy path is reported now and then.** Its reference week happened
+  to be good, or its scatter was underestimated for a few days. Such a
+  report ends by itself, usually within a week
+  ([On synthetic series](design.md#on-synthetic-series)): with all three
+  signals scattering by 2% a day, 9 of 2000 paths are reported in a year,
+  for a median of 6 days and at most 18. The log then says `is no longer
+  counted as drifted`, not `recovered`, when the path has not moved.
 - **Existing verdicts do not change.** A drifted path is still `normal` or
   `uncertain`, `causes` does not name it, and no existing alert fires for it.
 - **Changing a probe flag starts the paths over.** `--small-msg`,
   `--large-msg` and `--iters` change what every path reads, and
   `--mem-warmup` what a memory path reads. Readings taken with other values
   are not compared: the paths start a new history and are `unknown` for ten
-  days. The log says so once:
+  days. The history they had is kept on 7 days with a run. Changing the
+  flag back within that time takes it up again, so a slip in the
+  environment file or a change that is rolled back costs nothing. The log
+  says each of the three once:
 
   ```
-  hostping: drift: 32 paths start a new history: their readings were taken with other probe settings (small_msg=1 large_msg=262144 iters=512 -> small_msg=4096 large_msg=262144 iters=512) and are not comparable
+  hostping: drift: 32 paths start a new history: their readings were taken with other probe settings (small_msg=1 large_msg=262144 iters=512 -> small_msg=4096 large_msg=262144 iters=512) and are not comparable; the history so far is kept for 7 days with a run, and is taken up again if the settings are changed back
+  hostping: drift: 32 paths take up the history they had before the probe settings were changed: the settings are small_msg=1 large_msg=262144 iters=512 again
+  hostping: drift: dropped the history 32 paths had under their previous probe settings: the new settings have been in use on 7 days with a run
   ```
 
   A hostping upgrade does not start anything over. It is recorded as a
@@ -1577,7 +1590,7 @@ Where it shows:
   drifted:
 
   ```
-  hostping: drift: drifted: rnic1->gpu3 bandwidth 183.00 Gb/s against its reference 197.00 Gb/s (-7.1%, threshold 5.0%; reference 2026-08-01..2026-08-07, recent 2026-10-22..2026-10-28, 7 of 7 recent days worse by half the threshold), shape gradual, temperature rose rnic1 55->56 C gpu3 61->70 C; 2026-10-14 kernel 6.8.0-45-generic -> 6.8.0-48-generic
+  hostping: drift: drifted: rnic1->gpu3 bandwidth 183.00 Gb/s against its reference 197.00 Gb/s (-7.1%, threshold 5.0%; reference 2026-08-01..2026-08-07, recent 2026-10-22..2026-10-28, 7 of 7 recent days worse by the threshold), shape gradual, temperature rose rnic1 55->56 C gpu3 61->70 C; 2026-10-14 kernel 6.8.0-45-generic -> 6.8.0-48-generic
   hostping: drift: rnic1->gpu3 bandwidth recovered: 196.20 Gb/s against its reference 197.00 Gb/s (-0.4%), drifted since 2026-10-19
   hostping: drift: rnic1->gpu3 bandwidth is no longer counted as drifted, with the threshold now at 20.0% (--drift-th was raised, or the path has shown that it scatters): 183.00 Gb/s against its reference 197.00 Gb/s (-7.1%), drifted since 2026-10-19
   ```
@@ -1594,7 +1607,8 @@ The history is `drift.json` in `--state-dir`, mode 0600, one JSON line. It
 holds about 3.5 kB per path (140 kB on a host with 40 paths):
 the probe settings, the reference, the last 30 daily medians, at most 16
 readings of the current day, and the software versions last seen with the
-last 4 changes of each. It does not grow beyond that. The history of a path
+last 4 changes of each. A path whose probe settings were changed holds a
+second history for 7 days. It does not grow beyond that. The history of a path
 the topology no longer has is dropped after 90 days on which the daemon ran
 idle without it.
 
@@ -1666,16 +1680,21 @@ without help:
 - **The clock read ahead for a run or two** (a boot before time
   synchronization, with an RTC set to the future). Nothing is lost while it
   does: the window is the last 30 daily values whatever their dates. When
-  the clock is corrected, the readings dated after it are dropped at once,
-  and the reference and the days from before are as they were:
+  the clock is corrected, the unfinished day those runs left is dropped at
+  once, and the reference and the days from before are as they were:
 
   ```
-  hostping: drift: dropped 40 daily summaries dated after 2026-10-22, and the reference of 0 paths that reaches past it: they span fewer than 2 days, so the clock read ahead when they were taken
+  hostping: drift: dropped the unfinished day of 40 paths, dated 2026-12-01: the clock now reads 2026-10-22, and a day that is not over cannot be kept under an earlier date
   ```
 
-- **The clock reads behind the history** (a reset RTC). Nothing is recorded,
-  and every path is `unknown` with `clock_behind`, until the clock is past
-  the newest day of the history again:
+  The same line appears when one run reads a few hours behind across
+  midnight. That costs the readings of the day so far, and nothing else.
+  The line does not say which clock was wrong, because nothing tells.
+
+- **The clock reads behind finished days of the history** (a reset RTC, or
+  a boot that reads a day or two behind). Nothing is recorded and nothing
+  is dropped, and every path is `unknown` with `clock_behind`, until the
+  clock is past the newest day of the history again:
 
   ```
   hostping: drift: the clock (2026-01-01) is behind the newest day of the history (2026-10-22): nothing is recorded until it is past it, and after 2 days behind the days after it are dropped
@@ -1687,6 +1706,12 @@ without help:
   whose reference was formed in those days starts over. The 2 days are
   counted from the day the clock was first seen behind, which is kept in the
   file, so restarts do not start them over.
+
+A kernel, hostping or firmware change that was first seen under the wrong
+clock is not dropped with the readings. It is kept and dated the day the
+clock was corrected, so a drift that follows an update is still reported
+with it when the first run after the reboot came before time
+synchronization.
 
 ### Cost
 

@@ -1095,7 +1095,7 @@ hostping_path_drift_threshold_ratio
 ```
 
 A finding carries its `threshold` and how many of the recent days read worse
-than the reference by half of it (`worse_days` of `recent_days`):
+than the reference by it (`worse_days` of `recent_days`):
 
 - `worse_days` equal to `recent_days`: the path reads low every day.
 - `worse_days` well below `recent_days`: the path is degraded on some days
@@ -1103,8 +1103,8 @@ than the reference by half of it (`worse_days` of `recent_days`):
   conditions. The verdict stays while 2 or more of the recent days read
   worse, so the finding does not come and go with the share of bad days.
 - `change` below `threshold`: the signal drifted earlier and has not left
-  yet. It leaves when at most one recent day still reads worse by half the
-  threshold.
+  yet. It leaves when its change is back inside half the threshold and at
+  most one recent day still reads worse by the threshold.
 
 **Check first**, by the finding's `shape`:
 
@@ -1151,6 +1151,13 @@ Then, for every shape:
 - Is the reference sound? A reference week that was unusually good (a host
   that was freshly rebooted and cold, say) makes every later week read as a
   drift. `reference_from` and `reference_to` say when it was taken.
+- Is it noise? A healthy path whose idle days scatter is reported now and
+  then, when its reference week happened to be good or its scatter was
+  underestimated for a few days. The threshold is computed from the last
+  30 idle days with every run, so such a finding ends by itself, usually
+  within a week, and the log says `is no longer counted as drifted`. A
+  `threshold` that has risen far above `--drift-th` since the finding
+  began, with a `change` that has not moved, is this case.
 - Does the path have two healthy levels? Some platforms' memory paths read
   at two levels from day to day
   ([operations](operations.md#hosts-with-dynamic-uncore-or-memory-power-management)).
@@ -1180,7 +1187,8 @@ A path that is `unknown` is not counted as stable or as drifted.
   diagnoses report it instead. So does every path after a change of
   `--small-msg`, `--large-msg` or `--iters`, and every memory path after a
   change of `--mem-warmup`: readings taken with other probe settings are
-  not compared, and the paths start over.
+  not compared, and the paths start over. Changing the flag back within 7
+  days with a run takes the old history up again.
 - `clock_behind`: the host's clock reads earlier than its history.
 - `history_blocked`: `drift.json` was written by a newer build or cannot be
   read. Nothing is tracked until that is fixed.

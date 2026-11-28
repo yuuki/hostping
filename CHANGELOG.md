@@ -17,10 +17,12 @@ becomes the notes of its GitHub Release (see
   hotter, or a regression after an update. A path is `drifted` when
   the median of its last 7 idle days is `--drift-th` (new flag, default 0.05)
   worse than its reference, or three times its day-to-day scatter if that is
-  more. Only scatter that shows on the better side of the path counts, so a
-  device that is degraded on some days and fine on others does not raise its
-  own threshold. The path is `stable` again when at most one of those days
-  still reads worse by half the threshold it drifted at. Until it has been
+  more. The threshold is computed from the last 30 idle days with every run.
+  Movement between a healthy and a degraded level does not count as
+  scatter, so a device that is degraded on some days and fine on others
+  does not raise its own threshold. The path is `stable` again when that
+  median is back inside half the threshold and at most one of those days
+  still reads worse by the whole threshold. Until it has been
   read on 7 idle days and 3 more it is `unknown`, with the reason. A finding
   says whether the change is a `step` (with its date), `gradual` or
   `sustained`, what the temperature of the path's RNIC and GPU did between
@@ -31,7 +33,8 @@ becomes the notes of its GitHub Release (see
   and only paths the run judged clean. A change of `--small-msg`,
   `--large-msg`, `--iters` or, for memory paths, `--mem-warmup` starts the
   paths it applies to over, because readings taken with other probe settings
-  are not comparable. See
+  are not comparable; the history so far is kept on 7 days with a run and
+  taken up again if the flag is changed back. See
   [Drift against the host's own history](docs/design.md#drift-against-the-hosts-own-history)
   and [Tracking slow drift](docs/operations.md#tracking-slow-drift). The
   thresholds and the temperature readings have not been exercised on RDMA
