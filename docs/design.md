@@ -406,7 +406,7 @@ A counter is evidence only as the difference between two consecutive samples of 
 
 Each change is logged once. A link with no end read on a sample writes no `hostping.pcie.link.errors` sample for it.
 
-The state lives in the daemon and is not kept by `--state-dir`. A restart starts every link from a baseline and with no window to look back over, so a link that errs steadily takes three windows to be reported again, and one that errs in bursts its next three bursts.
+The state lives in the daemon and is not kept by `--state-dir`. A restart starts every link from a baseline and with no window to look back over, so a link that errs heavily takes three windows to be reported again, and one that errs in bursts its next three bursts.
 
 ### The bit-error budget
 
@@ -418,14 +418,14 @@ The reference is a bit error ratio. `--pcie-ber` (default `1e-12`) is the ratio 
 budget = BER × negotiated GT/s × 10⁹ × lanes × 60   link errors per minute
 ```
 
-| Negotiated link | Budget at 10⁻¹² | Over the budget from |
-| --- | --- | --- |
-| Gen3 x8 | 3.84 /min | 5 /min |
-| Gen3 x16, Gen4 x8 | 7.68 /min | 9 /min |
-| Gen4 x16 | 15.36 /min | 17 /min |
-| Gen5 x16 | 30.72 /min | 32 /min |
+| Negotiated link | Budget at 10⁻¹² | A window is over it from | 30 windows are beyond chance from |
+| --- | --- | --- | --- |
+| Gen3 x8 | 3.84 /min | 5 /min | 5.1 /min |
+| Gen3 x16, Gen4 x8 | 7.68 /min | 9 /min | 9.5 /min |
+| Gen4 x16 | 15.36 /min | 17 /min | 18.2 /min |
+| Gen5 x16 | 30.72 /min | 32 /min | 34.0 /min |
 
-A healthy link runs orders of magnitude below it. An end of a link that counts more than the budget rounded up is over it.
+A healthy link runs orders of magnitude below it. A window in which an end of the link counts more than the budget rounded up is over the budget. One such window means little, since a link at its budget has them all the time; [Findings](#findings) says what does.
 
 **A link faster than 32 GT/s has no budget.** From 64 GT/s on (PCIe 6.0) a link signals four levels instead of two and expects bit errors: according to secondary sources (a PCI-SIG author's slides and a vendor article; again not the specification) it is designed for a first bit error ratio near 10⁻⁶, which a forward error correction in the link layer repairs, and it retries a small share of its flits in normal operation. If a platform counts those as correctable AER errors, a healthy link would be far over a budget of 10⁻¹². What such a link counts is not established here, so its correctable errors are not judged at all: the window has no budget, which is logged once per link with the reason, `hostping.pcie.link.error_budget` has no sample, and `budget_per_minute` is absent from the finding. Its uncorrectable errors are judged like any other link's.
 
@@ -443,30 +443,55 @@ The budget of a link below a root port or between switches is taken from the lin
 
 ### Findings
 
-Each link holds at most one finding. It looks back over the link's last 30 judged windows, half an hour at the default window of a minute:
+Each link holds at most one finding. It looks back over the link's last 30 judged windows, half an hour at the default window of a minute. Those windows hold a number of link errors, counted at the worse end, and the budget allows them a number: the budget of each window, rounded up, times its length.
+
+**The budget is not a sharp threshold.** Bit errors arrive at random, so what a link counts is a Poisson number around its rate. A link that runs exactly at its budget is over the rounded-up budget in more than a third of its windows, and across 30 windows about one time in five. Calling every excess a finding accused links that run within their budget: with random errors at 85 % of the budget, an earlier form of this rule was sustained 84 % of the time. So a finding begins only when the excess is more than chance explains:
+
+```
+errors of the windows  >  allowed + 3 × √allowed
+```
+
+√allowed is the standard deviation of what a link at its budget counts over those windows. For 30 one-minute windows of a Gen4 x16 link that is 480 + 66 = 546 errors, 18.2 a minute, against the 16 a minute the budget allows. The margin scales with the stretch: one window needs 29 errors, three need 69. A few windows therefore need a much larger relative excess than thirty, and a daemon that has just started is not accused on its first noisy minutes.
 
 | State | When | What it is |
 | --- | --- | --- |
-| `suspect` | One of the last 30 windows was over the budget, and they do not make a verdict. | A hint. It names no cause. It is logged, and with `--pcie-probe-interval` it starts a probe. |
-| `sustained` | Three windows in a row were over the budget. Or the link was over it three separate times among the last 30 windows, and the errors of those windows together are over what the budget allows them. | A verdict: `pcie_link_errors`. |
+| `suspect` | The windows hold more errors than chance explains, and a burst or two account for it. | A hint. It names no cause. It is logged, and with `--pcie-probe-interval` it starts a probe. |
+| `sustained` | The windows hold more errors than chance explains; three of them in a row were over the budget, or the link was over it at three separate times; and the errors are still more than chance explains with the two worst bursts left out. | A verdict: `pcie_link_errors`. |
 | `uncorrectable` | An end counted a `DLP` or `SDES` in one of the last three measured windows. It needs no budget. | A verdict: `pcie_link_errors`. |
 
-A verdict from the rate takes three windows because one burst cannot fill them. A device reset, a retrain or a hot-plug can put a burst of receiver errors into one window, or into two in a row when it falls across their boundary. That is a suspect, however large the burst, and so are two such bursts.
+**A verdict takes more than a burst or two.** A device reset, a retrain or a hot-plug can put a burst of receiver errors into one window, or into two in a row when it falls across their boundary. That says nothing of the link once it is over, however large the burst. Two conditions keep it a suspect:
 
-The two ways to a verdict are for two kinds of link:
+- Three windows in a row over the budget, or three separate times over it (windows in a row count as one time). The first is a link that errs steadily: it is reported at its third window when it errs heavily. The second is a link that errs in bursts, as one that errs only under traffic does: 1200 errors a minute in one minute of every three is never over the budget three windows in a row, and is reported at its third burst.
+- The two worst bursts are left out, and what remains must still be more than chance explains. A burst here is one window, or two in a row, that each hold more than chance explains on their own (29 errors or more in a minute for Gen4 x16); three such windows in a row are no burst and stay in. This is what keeps one burst on a link that runs near its budget a hint. Such a link is over its budget in single windows by chance, which made the three separate times, while the burst alone put the windows beyond chance. With random errors at 78 % of the budget, a simulation of the rule without this condition made one burst a verdict in 96 % of the trials; `TestPCIeWatchBurstsOverRandomErrors` finds none with it. It also means three small bursts in a quiet half hour are a hint: two are left out, and the third alone is not beyond chance.
 
-- **Three windows in a row** is a link that errs steadily. It is reported three windows after it starts.
-- **Three separate times among the last 30 windows** is a link that errs in bursts, as one that errs only under traffic does. Windows over the budget in a row count as one time. Asking only for three in a row would miss such a link for good: 1200 errors a minute in one minute of every three is never over the budget three windows in a row. This way also needs the errors of all the windows looked back over to exceed what the budget allows all of them. A link that runs within its budget is still over it in a window now and then by chance, the more often the closer it runs to it, and three such windows in half an hour must not accuse it.
+**A finding stands while the windows hold more errors than the budget allows them**, with no margin, and ends on the first window they do not. The margin at the start and none at the end keep a link whose rate sits just above the budget from being reported and cleared with every fluctuation. The evidence prints the two rates this compares, the errors per minute across the windows and what the budget allows them, with one precision for both, so a standing finding always reads as a rate above its limit. The report carries them as `recent_errors_per_minute` and `recent_budget_per_minute`.
 
-A suspect or sustained finding ends when none of the last 30 windows was over the budget, so 30 windows after the last one that was. That is slower than it starts, on purpose: a link that errs every ten minutes is one finding that stands, logged once and reported at a steady pace, not one that comes and goes with each burst. The evidence is the last window's rate and what the finding stands on: how many of the windows looked back over were over the budget, in how many separate times, the most in a row, and the rate across all of them.
+How long a finding outlives its errors follows from that. After a rate a little over the budget it ends within a few windows. After a heavy rate or a large burst, the windows hold more than the budget allows any 30 windows, so the finding stands until those windows are no longer looked back on: up to 30 windows after the last of them. A link that errs every ten minutes is thus one finding that stands, logged once and reported at a steady pace, not one that comes and goes with each burst.
+
+**What the margin costs, measured.** `TestPCIeWatchRandomErrorsAroundTheBudget` drives the rule with random errors at a steady rate for 14 days each, on a Gen4 x16 link (budget 15.36 a minute):
+
+| Errors a minute | Share of the budget | Time sustained | Separate verdicts in 14 days |
+| --- | --- | --- | --- |
+| 12, 13, 14, 15 | 78 % to 98 % | never; no finding and no log line | 0 |
+| 15.36 | 100 % | never; no finding and no log line | 0 |
+| 16 | 104 % | 0.3 % | 3 |
+| 17 | 111 % | 34 % (a suspect for another 5 %) | 58 |
+| 18 | 117 % | 96 % | 20 |
+| 20 | 130 % | 100 % | 1 |
+| 25 | 163 % | 100 % | 1 |
+
+So a link is reported reliably from about a sixth over its budget, never at or below it, and in between sometimes. That band is the price of not accusing a link within its budget, and it is why `--pcie-ber` is not to be read as an exact limit. A real marginal link is not in the band: it errs at tens or thousands of times its budget. Two more numbers from the same tests: within 45 minutes of a fresh start, which has few windows and looks at them again with each one added, a link at its budget was accused in 1 of 400 starts and one at 91 % of it in none; and one or two bursts on random errors of up to 91 % of the budget never became a verdict, while three always did.
+
+**How fast a verdict comes** follows from the same sum. A link that was quiet and starts to err is beyond chance once its errors exceed what the budget allows all the windows looked back over, plus the margin: for Gen4 x16 after 3 windows at 190 errors a minute or more, after 6 at 100 a minute, after 18 at twice the budget. A rate of exactly 18 every minute never is; with random errors the table above applies.
 
 What this rule does not catch:
 
-- **Bursts further apart than about a quarter of an hour.** Fewer than three of them fall into 30 windows. The link stays a suspect: in `pcie_links`, on `hostping.pcie.link.errors`, where a rate over a longer range shows it, and in the log. A suspect is logged when it begins and again when it goes over the budget 30 windows or more after it was last logged, so such a link leaves a line about every half hour instead of one for good. Looking back further would catch it and would also let three unrelated events of a day make a verdict.
-- **Two bursts.** Whatever their size, they are a hint.
-- **A link that is over the budget three separate times while its errors stay within the budget overall.** That is the chance case above, and a real but mild fault looks the same. It is a suspect that is logged again in the same way.
+- **A steady rate up to about a sixth over the budget.** The table above.
+- **Bursts further apart than about a quarter of an hour.** Fewer than three of them fall into 30 windows. The link stays a suspect: in `pcie_links`, on `hostping.pcie.link.errors`, where a rate over a longer range shows it, and in the log. A suspect is logged when it begins and again when another burst comes 30 windows or more after it was last logged, so such a link leaves a line about every half hour instead of one for good. Looking back further would catch it and would also let three unrelated events of a day make a verdict.
+- **Two bursts, and three small ones.** Whatever the size of two, they are a hint. Three count only when one of them alone is beyond chance for the windows that remain.
+- **Three or more windows in a row from two bursts.** A burst that ends in one window and another that begins in the next read as three windows in a row, and are taken for a link that errs steadily.
 
-With `--pcie-interval` above a minute the windows are longer, and so is everything counted in windows: at `10m` a finding looks back over five hours.
+With `--pcie-interval` above a minute the windows are longer, and so is everything counted in windows: at `10m` a finding looks back over five hours. A longer window also holds more of what the budget allows, so a smaller relative excess is beyond chance.
 
 A window that is unknown ends any finding at once, and one whose rate has no budget ends a suspect or sustained one. Both are logged as such, not as a recovery: the evidence is no longer current, and unknown is not healthy. An uncorrectable finding ends when three windows in a row counted no uncorrectable error, and its log line says that.
 
@@ -487,9 +512,14 @@ So every standing passive cause is named by some report at least once per `--idl
 
 **A poll that fails still reports.** The passive reading stands on PCI files, not on the RNIC counters. An RNIC whose link goes down leaves the bus, and every monitor poll then fails on its counters for as long as it stays away. The monitor hands the passive reading on with the error, and the daemon exports its counters and writes the passive report that is due, so the Surprise Down the port counted is reported while the polls fail.
 
-**An uncorrectable link error is named by two reports.** It is an event, not a condition: its finding stands three windows, which at the default flags is less than one `--idle-interval`, so the cause could be gone before it is due a second time. One report raises no alert under the packaged rules, which want a code in two reports within 30 minutes. The daemon therefore keeps the cause after its finding ended until two reports have named it, an engine run's report counting as one, and names it in the next passive report that is due. Its evidence then ends `no uncorrectable link error was counted since and the finding has ended: it is repeated because every uncorrectable link error is named by two reports`, and `pcie_links` no longer lists the link. With the default `--idle-interval` of five minutes that is two reports five minutes apart, which the rule tests in `contrib/prometheus/` show to raise `HostpingDiagnosis`. With an `--idle-interval` of 30 minutes or more the two reports are too far apart for those rules, as two idle runs would be. A link that trained up again, or an error rate that ended, is a condition that is over and is not repeated.
+**An uncorrectable link error is an event, and is named by two reports.** A rate is a condition that stands; an uncorrectable error happened once. The daemon treats it as a cause of its own, apart from the error rate of the same link, in two ways.
 
-**A held idle report comes first.** No passive report is written while an idle-mode report is held for its clean poll. The run behind it was handed the findings that stood when it started, so its report names those causes once it is confirmed, and a passive report a poll ahead of it would say them twice. A cause that appeared after the run started is not in that report and is reported on the poll that settles it. A poll that fails cannot settle a held report, so it does not hold the passive one back either.
+- It is reported with the window that counts it, also on a link whose rate already stands as `pcie_link_errors` and was reported a minute ago. Under one identity the error would count as named by the rate's reports and never appear in one: the uncorrectable finding stands three windows and then gives way to the rate again, before the cause is due.
+- Its finding stands three windows, which at the default flags is less than one `--idle-interval`, so the cause could be gone before it is due a second time. One report raises no alert under the packaged rules, which want a code in two reports within 30 minutes. The daemon therefore keeps the cause after its finding ended until two reports have named it, an engine run's report counting as one, and names it in the next passive report that is due. That report repeats the evidence of the window that counted the error, with the end and the row, and ends `that is the window the error was counted in: none was counted since and that finding has ended. It is repeated because every uncorrectable link error is named by two reports`. `pcie_links` then lists the link only if another finding stands on it, and a link whose rate stands has two `pcie_link_errors` causes in that report: the rate and the error.
+
+With the default `--idle-interval` of five minutes that is two reports five minutes apart, which the rule tests in `contrib/prometheus/` show to raise `HostpingDiagnosis`. With an `--idle-interval` of 30 minutes or more the two reports are too far apart for those rules, as two idle runs would be. A link that trained up again, or an error rate that ended, is a condition that is over and is not repeated.
+
+**A held idle report comes first.** No passive report is written while an idle-mode report is held for its clean poll. The run behind it was handed the findings that stood when it started, so its report names those causes once it is confirmed, and a passive report a poll ahead of it would say them twice. A cause that appeared after the run started is not in that report and is reported on the poll that settles it. A poll that fails cannot settle a held report. It holds the passive report back all the same, for one minute from the end of the run: polls that recover within it let the idle report name the cause once. After the minute the passive report is written, and if the polls recover later and the idle report is confirmed, it names the cause a second time. That repeat is left as it is.
 
 A cause that goes away is logged, not reported: a link that trained up again by the daemon, the end of a link-error finding by the monitor that held it.
 
@@ -497,7 +527,7 @@ A passive report is no engine run. It counts in `hostping.diagnosis.count`, and 
 
 ### Probing the affected RNICs
 
-`--pcie-probe-interval D` (default `0`, off; needs `--pcie-interval`) lets a passive finding start a run. On a host that is not idle, a link with a suspect, a `pcie_link_errors` or a passive down-train cause starts a busy-mode run with trigger `pcie_link`, at most once per `D` and link and never inside `--busy-cooldown`, for as long as the finding stands. A suspect stands for 30 windows after its last window over the budget, so one burst is probed more than once when `D` is shorter than that. A run of any other trigger sweeps every RNIC and counts as the link's probe. Like `--busy-interval`, it needs every RNIC classified.
+`--pcie-probe-interval D` (default `0`, off; needs `--pcie-interval`) lets a passive finding start a run. On a host that is not idle, a link with a suspect, a `pcie_link_errors` or a passive down-train cause starts a busy-mode run with trigger `pcie_link`, at most once per `D` and link and never inside `--busy-cooldown`, for as long as the finding stands. A suspect stands for up to 30 windows after a large burst, so one burst is probed more than once when `D` is shorter than that. A run of any other trigger sweeps every RNIC and counts as the link's probe. Like `--busy-interval`, it needs every RNIC classified.
 
 The run sweeps only the RNICs whose busy-mode probes cross one of the links: an RNIC for its own link, the RNIC a GPU is affinitive to for the GPU's link, the RNICs under a root port or switch for its link. A mutual burst is sent only between RNICs of the sweep (the scheduled mutual probe, when it runs, reports its window as in any run). A link no busy probe crosses starts no run.
 

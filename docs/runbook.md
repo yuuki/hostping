@@ -566,15 +566,18 @@ bandwidth: the link may still carry everything. Beyond the papers; see
 
 **Confidence and derivation.**
 
-- `medium`, summary "counts link errors beyond its bit-error budget": an end
-  of the link counted more correctable link errors per minute than
-  `--pcie-ber` gives at the link's negotiated speed and width. The count of
-  an end is its largest row among `RxErr`, `BadTLP`, `BadDLLP`, `Rollover`
-  and `Timeout`. It did so in three one-minute windows in a row (a link that
-  errs steadily), or three separate times within its last 30 windows with the
-  errors of those windows together over the budget (a link that errs in
-  bursts). One burst, in one window or two in a row, is not reported. A link
-  faster than 32 GT/s is not judged by its rate.
+- `medium`, summary "counts link errors beyond its bit-error budget": across
+  its last 30 one-minute windows, an end of the link counted more correctable
+  link errors than `--pcie-ber` allows at the link's negotiated speed and
+  width, by more than chance explains (three standard deviations: 18.2 a
+  minute against a budget of 16 for Gen4 x16). The count of an end is its
+  largest row among `RxErr`, `BadTLP`, `BadDLLP`, `Rollover` and `Timeout`.
+  The windows over the budget came three in a row (a link that errs
+  steadily) or at three separate times (a link that errs in bursts), and the
+  excess is still there with the two largest bursts left out. One burst or
+  two, in one window or two in a row each, are not reported. Neither is a
+  rate at the budget or a little over it. A link faster than 32 GT/s is not
+  judged by its rate.
 - `medium`, summary "reported an uncorrectable link error": an end counted a
   Data Link Protocol Error (`DLP`) or a Surprise Down (`SDES`) in one of the
   last three windows. One is enough, and it is named by two reports, the
@@ -590,22 +593,25 @@ and this one's evidence ends "the same run also names the link (…)".
 The cause names the link in `links`: `pcie.<rnic>`, `pcie.<gpu>`, `rp.<bdf>`
 (the link from a root port to the switch below it) or `sw.<bdf>` (the link
 above that switch). The evidence gives the rate of the worse end in the last
-window against the budget, how many of the windows looked back over were over
-the budget, and what each end counted in the last window:
+window against the budget, the rate across the windows looked back over
+against what the budget allows them, how many of those windows were over the
+budget, and what each end counted in the last window:
 
 ```
-AER: 409 link errors/min against a budget of 16/min in the last window; over the budget in 3 of the last 12 windows (1 time, at most 3 in a row), 102/min across them; 0000:17:00.0 (port): RxErr=95; 0000:18:00.0: BadTLP=409 Timeout=3; last window 60s; read without a probe (counters only)
+AER: 409 link errors/min against a budget of 16/min in the last window; 102/min across the last 12 windows against the 16/min the budget allows them, over it in 3 of them (1 time, at most 3 in a row); 0000:17:00.0 (port): RxErr=95; 0000:18:00.0: BadTLP=409 Timeout=3; last window 60s; read without a probe (counters only)
 ```
 
 `(port)` marks the port above the link; the other address is the device or the
 switch upstream port below it. The report's `pcie_links` has the same numbers.
-A link that errs in bursts reads `over the budget in 5 of the last 30 windows
-(5 separate times, at most 1 in a row)`, and its last window may show no error
-at all. A finding stands until none of the last 30 windows was over the
-budget. For an uncorrectable error that the last window did not count, the
-evidence reads `an uncorrectable link error was counted within the last 3
-windows`; in its second report, after the finding ended, it ends `it is
-repeated because every uncorrectable link error is named by two reports`.
+The rate across the windows is what the cause stands on: it is always above
+what the budget allows them while the cause is reported, and the cause ends
+with the first window in which it is not. A link that errs in bursts reads
+`over it in 5 of them (5 separate times, at most 1 in a row)`, and its last
+window may show no error at all. For an uncorrectable error that the last
+window did not count, the evidence reads `an uncorrectable link error was
+counted within the last 3 windows`. Its second report repeats the evidence of
+the window that counted it and ends `It is repeated because every
+uncorrectable link error is named by two reports`.
 
 **Check first.**
 
@@ -652,6 +658,11 @@ that cause's section; the counters then say why the link is slow.
   and two of them are still one. Three within half an hour, each far over the
   budget, are reported: a driver that reloads in a loop looks like a link
   that errs in bursts.
+- A link whose steady rate is a little over its budget, between about 104 %
+  and 117 % of it, is reported some of the time and not the rest: the budget
+  is no sharp threshold, because a link at its budget is over it in many
+  single minutes by chance (see [Findings](design.md#findings)). Such a link is as good
+  or as bad as one just under the budget. Raise `--pcie-ber` if it is fine.
 - A Surprise Down that maintenance caused on purpose (a card pulled without
   removing the device first) is reported like any other: twice, one
   `--idle-interval` apart, which opens a ticket under the packaged rules. Its

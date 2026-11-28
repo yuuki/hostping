@@ -949,7 +949,7 @@ Without `--state-dir`, a restart loses in-memory state: flapping streaks
 (`--flap-window`), a held idle-mode report awaiting confirmation, and the
 mutual probe window. The passive PCIe state (`--pcie-interval`) is lost with
 or without it: every link starts from a new baseline and with no window to
-look back over. A link that errs steadily is reported as `pcie_link_errors`
+look back over. A link that errs heavily is reported as `pcie_link_errors`
 again after three windows, one that errs in bursts after its next three
 bursts, and an uncorrectable link error that was still owed its second
 report does not get it. The idle timer also restarts. On an idle host the first
@@ -1332,11 +1332,12 @@ What it adds, and when:
 | Event | After | What you see |
 | --- | --- | --- |
 | An RNIC or GPU link trains below its capability | Two samples that read the same (at most 2 × `D`) | A passive report with `rnic_pcie_failure` or `gpu_pcie_failure` at `medium`, as an engine run would name it from config space alone. An RNIC is named only when the link no longer carries its line rate; a GPU only for its width. |
-| A link end counts more link errors than its budget | One window (a minute) | A log line, `hostping: pcie: pcie.gpu3: suspect (…): a hint, no verdict yet`. No report. One burst is over the budget in one window, or two in a row, and stays a suspect however large it is. The suspect stands until none of the link's last 30 windows was over the budget, so for half an hour after the burst. While it stands and keeps going over the budget without becoming a verdict, the line is repeated at most once per 30 windows, ending `still a hint, no verdict`. |
-| It stays over the budget | Three windows in a row (three minutes) | `hostping: pcie: pcie.gpu3: sustained (…): reported as pcie_link_errors`, and a passive report with `pcie_link_errors` at `medium`. |
-| It is over the budget in bursts | The third separate time within 30 windows, when the errors of those windows together exceed what the budget allows them | The same line and report. A link that errs for a minute every few minutes is reported at its third burst. Bursts more than about a quarter of an hour apart stay a suspect. |
-| The errors stop | 30 windows in a row within the budget | `hostping: pcie: pcie.gpu3: no window over the budget among the last 30; the sustained finding ends`. Until then the cause stands and is repeated. |
-| A link end counts a Data Link Protocol Error or a Surprise Down | The window it happened in closes (within a minute) | A passive report with `pcie_link_errors` at `medium`, summary "reported an uncorrectable link error". It is named a second time one `--idle-interval` later, also when its finding has ended by then (after three windows), so one such error is two reports and opens a ticket under the packaged rules. |
+| A link end counts link errors within its budget, or a little over it | Never | Nothing: no log line, no report, no entry in `pcie_links`. A link at its budget is over it in more than every third minute by chance, so a finding begins only when the link's last 30 windows hold more errors than the budget allows them plus three standard deviations of that: 18.2 a minute against a budget of 16 for Gen4 x16. With random errors a link is reported never at or below its budget, a third of the time at 17 a minute, nearly always from 18 (see [Findings](design.md#findings) for the measured table). The errors are counted in `hostping_pcie_link_errors_total` all the same. |
+| A link end counts a burst of link errors | The window it happened in closes | A log line, `hostping: pcie: pcie.gpu3: suspect (…): a hint, no verdict yet`. No report. One burst falls into one window, or two in a row, and stays a suspect however large it is; so do two bursts. The suspect stands while the last 30 windows hold more errors than the budget allows them, so for half an hour after a large burst. When another burst comes 30 windows or more after the line was last logged, it is repeated, ending `still a hint, no verdict`. |
+| A link errs heavily and steadily | Three windows in a row (three minutes) at about 190 errors a minute or more for Gen4 x16; longer the closer the rate is to the budget (6 minutes at 100 a minute, 18 at twice the budget) | `hostping: pcie: pcie.gpu3: sustained (…): reported as pcie_link_errors`, and a passive report with `pcie_link_errors` at `medium`. |
+| A link errs in bursts | The third burst within 30 windows | The same line and report. A link that errs for a minute every few minutes is reported at its third burst. Bursts more than about a quarter of an hour apart stay a suspect, and so do three small ones, of which two are left out of the judgement. |
+| The errors stop | The first window in which the last 30 windows hold no more errors than the budget allows them: a few minutes after a rate near the budget, up to 30 windows after a heavy rate or a large burst | `hostping: pcie: pcie.gpu3: the link errors of its last 30 windows are within what the budget allows them; the sustained finding ends`. Until then the cause stands and is repeated. |
+| A link end counts a Data Link Protocol Error or a Surprise Down | The window it happened in closes (within a minute) | A passive report with `pcie_link_errors` at `medium`, summary "reported an uncorrectable link error", also when the same link's error rate was reported a minute ago: the error is a cause of its own. It is named a second time one `--idle-interval` later, also when its finding has ended by then (after three windows), so one such error is two reports and opens a ticket under the packaged rules. On a link whose rate stands, the second report holds two `pcie_link_errors` causes, the rate and the error. |
 | An RNIC leaves the bus and every poll fails on its counters (`monitor: no RNIC counters readable for …`) | The same poll | The passive reading is still exported and reported: the Surprise Down its port counted is a passive report while the polls fail. |
 | A cause still stands | Every `--idle-interval` | The next engine run names it. If no run did, a passive report repeats it. |
 
@@ -1375,8 +1376,9 @@ each end to the budget on its own and counts an end by its largest row,
 because one error can add to more than one row. So the graph can sit above
 the budget without a finding: a link at the budget in both directions graphs
 at twice the budget, and one whose errors each count as a Receiver Error and
-a Bad TLP at twice again. Read the finding in `pcie_links` for the rate that
-was judged. A series exists from the first
+a Bad TLP at twice again. A rate a little over the budget is no finding
+either: the judgement leaves a margin for chance. Read the finding in
+`pcie_links` for the rate that was judged. A series exists from the first
 sample that could be differenced, at 0 while the link is quiet. No series
 means the link has no AER counters, or they do not read (see
 [What "unknown" means](#what-unknown-means-per-data-source)).
@@ -1402,9 +1404,9 @@ files are kernel counters and touch no hardware.
 **Probing on a finding.** By default a passive finding sends no probe.
 `--pcie-probe-interval D` lets one start a busy-mode run (trigger `pcie_link`)
 on a host that is not idle: only the RNICs whose probes cross the link, at
-most once per `D` and link while the finding stands. A suspect stands for 30
-windows after its last window over the budget, so one burst is probed once
-per `D` for half an hour. It costs those RNICs' workloads what any busy run
+most once per `D` and link while the finding stands. A suspect stands for up
+to 30 windows after a large burst, so one burst is probed once per `D` for
+half an hour. It costs those RNICs' workloads what any busy run
 costs (see [Cost to running workloads](#cost-to-running-workloads)), so set it
 in tens of minutes. It is most useful for GPU links, where the busy sibling
 comparison can say whether the link is also a bottleneck; see

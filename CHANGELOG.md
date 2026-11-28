@@ -20,26 +20,31 @@ becomes the notes of its GitHub Release (see
     and at their `medium` for config space alone, once it read the same on two
     samples. A host that stays loaded without PFC pauses or drops no longer
     has to go idle first.
-  - New cause `pcie_link_errors`: an end of a link counted more correctable
-    link errors per minute (the largest of its rows Receiver Error, Bad TLP,
-    Bad DLLP, REPLAY_NUM Rollover, Replay Timer Timeout) than a bit error
-    ratio of `--pcie-ber` (default `1e-12`) gives at the link's negotiated
-    speed and width, in three one-minute windows in a row, or three separate
-    times within its last 30 windows with the errors of those windows
-    together over the budget; or an end counted a Data Link Protocol Error
-    or a Surprise Down. One burst of errors is a logged hint, not a cause. A
-    link faster than 32 GT/s is judged for uncorrectable errors only. The
-    cause is always `medium`, changes no path or link status and no other
-    cause, and the packaged alerting rules ticket it without paging. A
-    bottleneck the probes measure at the same link is reported next to it
-    under its own code.
+  - New cause `pcie_link_errors`: across its last 30 one-minute windows an
+    end of a link counted more correctable link errors (the largest of its
+    rows Receiver Error, Bad TLP, Bad DLLP, REPLAY_NUM Rollover, Replay Timer
+    Timeout) than a bit error ratio of `--pcie-ber` (default `1e-12`) allows
+    at the link's negotiated speed and width, by more than three standard
+    deviations of that allowance, in three windows in a row or at three
+    separate times, and still so with the two largest bursts left out; or an
+    end counted a Data Link Protocol Error or a Surprise Down. The budget is
+    no sharp threshold: with random errors on a Gen4 x16 link (budget 15.36
+    a minute) the cause is never reported at or below the budget, a third of
+    the time at 17 a minute and nearly always from 18. One burst of errors,
+    or two, is a logged hint, not a cause. A link faster than 32 GT/s is
+    judged for uncorrectable errors only. The cause stands while the windows
+    hold more errors than the budget allows them. It is always `medium`,
+    changes no path or link status and no other cause, and the packaged
+    alerting rules ticket it without paging. A bottleneck the probes measure
+    at the same link is reported next to it under its own code.
   - These causes are written between runs as a report with `"trigger"` and
     `"mode"` `"passive"`, empty `paths` and `links`, at once and then once per
     `--idle-interval` while they stand, also while the monitor's polls fail
-    (an RNIC that left the bus). An uncorrectable link error is named by two
-    reports even when its finding has ended before the second, so one error
-    opens a ticket under the packaged rules at the default
-    `--idle-interval`. A passive report counts in
+    (an RNIC that left the bus). An uncorrectable link error is a cause of
+    its own, reported at once also on a link whose error rate already
+    stands, and named by two reports even when its finding has ended before
+    the second, so one error opens a ticket under the packaged rules at the
+    default `--idle-interval`. A passive report counts in
     `hostping_diagnosis_count_total` and in no run or liveness series; one
     that cannot be written adds to
     `hostping_engine_run_failed_total{stage="report"}`.

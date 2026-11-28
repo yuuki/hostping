@@ -55,14 +55,20 @@ in `pcie_links`: per link its `state` (`suspect`, `sustained`,
 `uncorrectable`); `errors_per_minute` of the last window against
 `budget_per_minute` (absent when the rate has no budget: the negotiated link
 is unread or faster than 32 GT/s); the judged windows the finding looks back
-over, `recent_windows` (at most 30), with `over_budget_windows` of them over
-the budget, in `over_budget_runs` separate times and at most
-`over_budget_longest_run` in a row, and `recent_errors_per_minute` across
-them (absent when that is 0 or no window was judged); `window_seconds`; and
+over, `recent_windows` (at most 30), with `recent_errors_per_minute` across
+them against `recent_budget_per_minute`, what the budget allows them (the
+budget of each window, rounded up, weighted by its length); how many of them
+were over the budget, `over_budget_windows`, in `over_budget_runs` separate
+times and at most `over_budget_longest_run` in a row; `window_seconds`; and
 per end (`bdf`, `port` for the port above the link) the `correctable` and
-`uncorrectable` rows that moved in the last window. The field is absent
-without a finding. The second report of an uncorrectable link error can name
-the cause after its finding has ended, and then lists no entry for the link. A run started for
+`uncorrectable` rows that moved in the last window. A `suspect` or
+`sustained` entry always has `recent_errors_per_minute` above
+`recent_budget_per_minute`: that is what it stands on. The two rates are
+absent when no window was judged, and the first also when the windows counted
+no error. The field is absent without a finding. The second report of an
+uncorrectable link error can name the cause after its finding has ended, and
+then lists no entry for the link, or the entry of the rate finding that
+stands on it. A run started for
 such a link has `"trigger":"pcie_link"` and holds only the paths of the RNICs
 it swept. See
 [Passive PCIe link monitoring](design.md#passive-pcie-link-monitoring).
@@ -100,7 +106,7 @@ agent from one with nothing to report. See
 | `hostping.rnic.pause_duration_ratio` | gauge (ratio) | `rnic` | Tx pause seconds per second; `--pfc-high` (default 0.03 = 30 ms/s) compares against it |
 | `hostping.rnic.drop.delta` | gauge | `rnic` | Packet drop counter delta over the last poll |
 | `hostping.pcie.link.errors` | counter | `link`, `severity` | With `--pcie-interval`: what the AER link-error rows of the PCI functions at the two ends of the PCIe link counted since the daemon started, added up over the rows and both ends and read without a probe. One error can add to more than one row, so this is the kernel's count of row increments, not a number of errors; a finding counts an end by its largest row. `severity` is `correctable` (Receiver Error, Bad TLP, Bad DLLP, REPLAY_NUM Rollover, Replay Timer Timeout) or `uncorrectable` (Data Link Protocol Error, Surprise Down). It adds only differences between two consecutive samples, so what the kernel had counted before the daemon started is not in it. A link is written from its first differenced sample on, at 0 while quiet; a link whose counters cannot be read, or without AER counters, has no series (see [Passive PCIe link monitoring](design.md#passive-pcie-link-monitoring)) |
-| `hostping.pcie.link.error_budget` | gauge (errors/min) | `link` | With `--pcie-interval`: the correctable link errors per minute one end of the link may count at `--pcie-ber`, for the speed and width the link trained to. `pcie_link_errors` compares the worse end of the link against this value rounded up. No sample while the negotiated link is unread, for a link faster than 32 GT/s, or with `--pcie-ber 0` |
+| `hostping.pcie.link.error_budget` | gauge (errors/min) | `link` | With `--pcie-interval`: the correctable link errors per minute one end of the link may count at `--pcie-ber`, for the speed and width the link trained to. `pcie_link_errors` holds the worse end of the link to this value rounded up, across the link's last 30 windows and with a margin for chance (see [Findings](design.md#findings)), so a rate a little above it is no finding. No sample while the negotiated link is unread, for a link faster than 32 GT/s, or with `--pcie-ber 0` |
 | `hostping.verb.duration` | gauge (µs) | `rnic`, `endpoint`, `endpoint_kind`, `verb` | Execution time of the loopback probe's setup verbs (`gpu_alloc` on GPU endpoints only, `mr_reg`, `qp_setup`; `mem_warmup` on memory endpoints with `--mem-warmup`) in the last run. Not exported with `--metrics-verb-durations=false` |
 | `hostping.endpoint.skipped` | gauge | `kind` | Endpoints (`gpu`/`memory`) whose loopback probes were skipped because registration failed, the GPU's compute mode is not `Default`, or an earlier loopback on the same InfiniBand RNIC failed at the port in that run; 0 when none. A `pcie_link` run, which sweeps a few RNICs, does not write it |
 | `hostping.host.idle` | gauge (0/1) | — | 1 when the last run classified the host as idle |
