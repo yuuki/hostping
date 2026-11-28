@@ -1079,10 +1079,16 @@ What these choices cost:
 - A degradation on some days is told from scatter by the healthy days that
   sit together. The more they scatter themselves, the larger it has to be:
   about 12 times their scatter to be reported, and 9 times to stay
-  reported. And a degradation without levels, a loss that is different
-  every day and spread evenly from none to much, has no days that sit
-  together: it reads as a noisy path, and is reported only when its median
-  passes three times its day-to-day scatter.
+  reported. A path that reads 15% low on 55% of its days is `drifted` on
+  90% of the days when its healthy days scatter by 0.5%, and on 84% when
+  they scatter by 1%. With healthy days that scatter by 2%, a loss of 15%
+  on a share of days that grows to 70% is `drifted` on 58% of the days once
+  the share has grown, and its verdict is taken back 1.4 times in 80 days.
+  With the threshold frozen it stayed reported on 78% of them: this is what
+  not freezing the threshold costs. And a degradation without levels, a
+  loss that is different every day and spread evenly from none to much, has
+  no days that sit together: it reads as a noisy path, and is reported only
+  when its median passes three times its day-to-day scatter.
 - Low days among the 7 reference days hold the first verdicts up while the
   window is young, because the 7th best value is then not a healthy one. A
   lasting loss of 8% right after a reference week with two days 10% low is

@@ -353,15 +353,50 @@ func TestTailSpread(t *testing.T) {
 func TestNormQuantile(t *testing.T) {
 	for _, c := range []struct{ p, want float64 }{
 		{0.5, 0},
-		{0.10, -1.2816}, {0.25, -0.6745}, {0.40, -0.2533},
-		{0.60, 0.2533}, {0.75, 0.6745}, {0.90, 1.2816},
-		{0.975, 1.9600}, {0.99, 2.3263},
-		{0.001, -3.0902}, {0.999, 3.0902}, // the tails use another formula
-		{0.02425, -1.9730}, {0.97575, 1.9730},
+		{0.10, -1.2815515655446004}, {0.25, -0.6744897501960817}, {0.40, -0.2533471031357997},
+		{0.60, 0.2533471031357997}, {0.75, 0.6744897501960817}, {0.90, 1.2815515655446004},
+		{0.975, 1.959963984540054}, {0.99, 2.3263478740408408},
+		// The tails use another formula, from 0.02425 outwards.
+		{0.001, -3.090232306167813}, {0.999, 3.090232306167813},
+		{0.02, -2.053748910631823}, {0.03, -1.880793608151251},
 	} {
-		if got := normQuantile(c.p); math.Abs(got-c.want) > 0.00006 {
+		if got := normQuantile(c.p); math.Abs(got-c.want) > 1e-8 {
 			t.Errorf("normQuantile(%v) = %v, want %v", c.p, got, c.want)
 		}
+	}
+}
+
+// How far the day-to-day scatter may exceed what the days show: 4 times for
+// a signal that is not drifted, 3 times for one that is.
+func TestThresholdSlack(t *testing.T) {
+	// The p50 reads 10 ns better and 30 ns worse than its reference of
+	// 1000 ns in turn. The days sit at two levels, so what bears the
+	// scatter out is the days on the better side of the reference: half of
+	// them lie 10 ns there, a scatter of 10/1.2816 ns. The day-to-day
+	// differences, 40 ns, are far more.
+	h := &PathHistory{Ref: &Reference{From: 1, To: 7, Reading: Reading{BandwidthBPS: baseBW, LatP50Ns: 1000, LatP99Ns: baseP99}}}
+	for i := 0; i < 30; i++ {
+		p50 := 990.0
+		if i%2 == 1 {
+			p50 = 1030
+		}
+		h.Days = append(h.Days, Day{Day: 8 + i, N: 1, Reading: Reading{BandwidthBPS: baseBW, LatP50Ns: p50, LatP99Ns: baseP99}})
+	}
+	p50 := signals[1]
+	shown := 10 / 1.2816 / 1000
+	if got, want := h.threshold(p50, 0.05, false), 3*4*shown; !near(got, want) {
+		t.Errorf("threshold of a signal that is not drifted: %v, want 3 times 4 times what the days show, %v", got, want)
+	}
+	if got, want := h.threshold(p50, 0.05, true), 3*3*shown; !near(got, want) {
+		t.Errorf("threshold of a drifted signal: %v, want 3 times 3 times what the days show, %v", got, want)
+	}
+	// --drift-th is the least it can be.
+	if got := h.threshold(p50, 0.10, true); got != 0.10 {
+		t.Errorf("threshold with --drift-th 0.10: %v", got)
+	}
+	// The bandwidth of these days does not move at all.
+	if got := h.threshold(signals[0], 0.05, false); got != 0.05 {
+		t.Errorf("threshold of a signal that does not move: %v, want --drift-th", got)
 	}
 }
 

@@ -108,6 +108,7 @@ func TestStoreSetsUnusableFileAside(t *testing.T) {
 		"clock behind since far":                   `{"version": 1, "clock_behind_since": 4194305, "paths": {}}`,
 		"last day too far":                         `{"version": 1, "last_day": 4194305, "paths": {}}`,
 		"event on a negative day":                  `{"version": 1, "paths": {}, "events": [{"day": -1, "component": "kernel", "from": "a", "to": "b"}]}`,
+		"days counted backwards":                   path(`"before_days": -1, "before": {"probe": "old"}`),
 		"days counted without a history set aside": path(`"before_days": 3`),
 		"8 days with the history set aside":        path(`"before_days": 8, "before": {"probe": "old"}`),
 		"a history set aside behind another":       path(`"before": {"probe": "old", "before": {"probe": "older"}}`),

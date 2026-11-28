@@ -552,3 +552,51 @@ func TestSoftwareChangeOfDroppedDays(t *testing.T) {
 		t.Fatalf("events = %+v, want the kernel change kept, dated the day the days were dropped", ev)
 	}
 }
+
+// The day the clock was first seen behind is forgotten as soon as the clock
+// is past the finished days, also when an unfinished day is still dated
+// after it. Kept, it would let a later clock that reads behind drop days at
+// once, as if it had been behind since then.
+func TestClockPastTheFinishedDaysForgetsTheWait(t *testing.T) {
+	day := func(d int) Day { return Day{Day: d, N: 1, Reading: *reading(1)} }
+	f := File{Paths: map[string]*PathHistory{
+		gpuPath.Key: {Days: []Day{day(20528), day(20529), day(20530)}, Open: &OpenDay{Day: 20535, Seen: 1, Stride: 1, Samples: []Reading{*reading(1)}}},
+	}, LastDay: 20535}
+	tr := New(testTh, []PathIdent{gpuPath}, nil, f)
+	at := func(d int) time.Time { return time.Unix(int64(d)*86400+3600, 0) }
+	// Behind the finished days: the wait begins.
+	if res := tr.Observe(at(20520), nil, Software{}); res.Paths[0].Reason != model.DriftClockBehind || tr.File().BehindSince == nil {
+		t.Fatalf("clock behind the finished days: %s (%s), since %v", res.Paths[0].Status, res.Paths[0].Reason, tr.File().BehindSince)
+	}
+	// Past the finished days, behind the unfinished one: that one goes, and
+	// so does the wait.
+	res := tr.Observe(at(20532), nil, Software{})
+	if res.Paths[0].Reason == model.DriftClockBehind || tr.File().BehindSince != nil {
+		t.Fatalf("clock past the finished days: %s (%s), since %v: want the wait over", res.Paths[0].Status, res.Paths[0].Reason, tr.File().BehindSince)
+	}
+	if h := tr.File().Paths[gpuPath.Key]; h.Open != nil || len(h.Days) != 3 {
+		t.Fatalf("history: open %+v, %d days", h.Open, len(h.Days))
+	}
+}
+
+// A path that starts over because its reference reaches past the clock
+// keeps the history it has set aside under its previous probe settings.
+func TestClockBehindKeepsTheHistorySetAside(t *testing.T) {
+	day := func(d int) Day { return Day{Day: d, N: 1, Reading: *reading(1)} }
+	var week []Day
+	for d := 95; d < 102; d++ {
+		week = append(week, day(d))
+	}
+	old := &PathHistory{Probe: "old", Ref: &Reference{From: 60, To: 66, Reading: *reading(1)}, Days: []Day{day(90), day(91)}}
+	f := File{Paths: map[string]*PathHistory{
+		"k": {Probe: "new", Ref: &Reference{From: 95, To: 101, Reading: *reading(1)}, Days: week, Before: old, BeforeDays: 3},
+	}}
+	days, refs := f.dropAfter(100)
+	h := f.Paths["k"]
+	if days != 7 || refs != 1 || h.Ref != nil || len(h.Days) != 0 || h.Probe != "new" {
+		t.Fatalf("dropped %d days and %d references, history %+v: want the path started over", days, refs, h)
+	}
+	if h.Before != old || h.BeforeDays != 3 || len(old.Days) != 2 || old.Ref == nil {
+		t.Fatalf("the history set aside: %+v after %d days, want it kept as it was", h.Before, h.BeforeDays)
+	}
+}
