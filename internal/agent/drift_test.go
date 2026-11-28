@@ -925,6 +925,49 @@ func TestProbeSettingsChangeStartsANewHistory(t *testing.T) {
 	}
 }
 
+// A probe flag that is changed for a run and changed back (a slip in a
+// configuration file, a change that is rolled back) does not cost the
+// daemon its history: the paths take up what they had.
+func TestProbeSettingsChangedBackKeepTheHistory(t *testing.T) {
+	dir := t.TempDir()
+	dd := startDriftDaemon(t, dir, driftStart)
+	for i := 0; i < 12; i++ {
+		dd.day(t)
+	}
+	dd.drift.shutdown()
+	refs := func(dd *driftDaemon) int {
+		n := 0
+		for _, h := range dd.history(t).Paths {
+			if h.Ref != nil {
+				n++
+			}
+		}
+		return n
+	}
+	if refs(dd) != 40 {
+		t.Fatalf("%d paths with a reference before the change", refs(dd))
+	}
+
+	slip := driftCfg(dir)
+	slip.Iters = 256
+	wrong := startDriftDaemonWith(t, slip, driftBuild, dd.now)
+	rep := wrong.run(t)
+	wrong.drift.shutdown()
+	if rep.Drift.Unknown != 40 || refs(wrong) != 0 || !wrong.logs.has("the history so far is kept for 7 days with a run, and is taken up again if the settings are changed back") {
+		t.Fatalf("with --iters 256: %+v, %d references, logs %q", rep.Drift, refs(wrong), *wrong.logs)
+	}
+
+	back := startDriftDaemon(t, dir, dd.now.Add(time.Hour))
+	rep = back.run(t)
+	back.drift.shutdown()
+	if rep.Drift.Stable != 40 || refs(back) != 40 {
+		t.Fatalf("back to the old settings: %+v, %d references: want every path stable against its old reference", rep.Drift, refs(back))
+	}
+	if !back.logs.has("32 paths take up the history they had before the probe settings were changed: the settings are small_msg=1 large_msg=262144 iters=512 again") {
+		t.Fatalf("no log line for the histories taken up again: %q", *back.logs)
+	}
+}
+
 // Another hostping build may read the same hardware differently. The history
 // records the build like the kernel and the firmware, and a drift that
 // follows an upgrade names it.

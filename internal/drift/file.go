@@ -146,6 +146,25 @@ func (f *File) validate() error {
 }
 
 func (h *PathHistory) validate() error {
+	if err := h.validateOwn(); err != nil {
+		return err
+	}
+	if h.BeforeDays < 0 || h.BeforeDays > probeGraceDays || (h.BeforeDays != 0 && h.Before == nil) {
+		return fmt.Errorf("before_days %d out of range, or without a history set aside", h.BeforeDays)
+	}
+	if b := h.Before; b != nil {
+		if b.Before != nil || b.BeforeDays != 0 || b.Absent != 0 {
+			return fmt.Errorf("before: a history that is set aside has one set aside itself, or counts days")
+		}
+		if err := b.validateOwn(); err != nil {
+			return fmt.Errorf("before: %v", err)
+		}
+	}
+	return nil
+}
+
+// validateOwn checks everything of h but the history it has set aside.
+func (h *PathHistory) validateOwn() error {
 	if err := textOK("probe", h.Probe, maxKey); err != nil {
 		return err
 	}

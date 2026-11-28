@@ -320,7 +320,7 @@ func TestProbeSettingsChangeStartsOver(t *testing.T) {
 		t.Fatalf("after --mem-warmup: GPU path %s (%s), memory path %s (%s): want only the memory path started over",
 			res.Paths[0].Status, res.Paths[0].Reason, res.Paths[1].Status, res.Paths[1].Reason)
 	}
-	if len(res.Logs) != 1 || res.Logs[0] != "1 paths start a new history: their readings were taken with other probe settings (small_msg=1 large_msg=262144 iters=512 mem_warmup=0s -> small_msg=1 large_msg=262144 iters=512 mem_warmup=200ms) and are not comparable" {
+	if len(res.Logs) != 1 || res.Logs[0] != "1 paths start a new history: their readings were taken with other probe settings (small_msg=1 large_msg=262144 iters=512 mem_warmup=0s -> small_msg=1 large_msg=262144 iters=512 mem_warmup=200ms) and are not comparable; the history so far is kept for 7 days with a run, and is taken up again if the settings are changed back" {
 		t.Fatalf("logs = %q", res.Logs)
 	}
 
@@ -346,5 +346,133 @@ func TestProbeSettingsChangeStartsOver(t *testing.T) {
 		if ref := next.File().Paths[gpuPath.Key].Ref; ref == nil || ref.BandwidthBPS != baseBW*0.8 || ref.From != dayOf(now)+1 {
 			t.Errorf("%s: reference %+v, want one taken with the new settings", name, ref)
 		}
+	}
+}
+
+// probed is the GPU path as read with the given number of iterations.
+func probed(iters uint32) []PathIdent {
+	p := gpuPath
+	p.Probe = Probe{SmallMsgBytes: 1, LargeMsgBytes: 262144, Iters: iters}.For(model.EndpointGPU)
+	return []PathIdent{p}
+}
+
+// A probe flag that is changed and changed back, a slip in a configuration
+// file or a change that is rolled back, does not cost the history. The
+// history taken with the old settings is set aside when the settings
+// change, and taken up again when they are changed back within 7 days with
+// a run.
+func TestProbeSettingsChangedBack(t *testing.T) {
+	sample := func(level float64) []Sample {
+		return []Sample{{RNIC: "rnic0", Endpoint: "gpu0", Reading: *reading(level)}}
+	}
+	tr := New(testTh, probed(512), nil, File{})
+	now := start
+	for i := 0; i < 60; i++ {
+		tr.Observe(now, sample(1), Software{})
+		now = now.Add(24 * time.Hour)
+	}
+	before := tr.File().Paths[gpuPath.Key]
+	if len(before.Days) != 30 || before.Ref == nil || before.Open == nil {
+		t.Fatalf("after 60 days: %d days, reference %v", len(before.Days), before.Ref)
+	}
+	wantRef, wantFirst := *before.Ref, before.Days[0].Day
+
+	// One run with --iters 256.
+	tr = New(testTh, probed(256), nil, reload(t, tr.File()))
+	res := tr.Observe(now, sample(0.9), Software{})
+	h := tr.File().Paths[gpuPath.Key]
+	if res.Paths[0].Reason != model.DriftCollectingReference || h.Ref != nil || len(h.Days) != 0 {
+		t.Fatalf("with other settings: %s (%s), %d days: want a new history", res.Paths[0].Status, res.Paths[0].Reason, len(h.Days))
+	}
+	if h.Before == nil || h.Before.Probe != "small_msg=1 large_msg=262144 iters=512" || len(h.Before.Days) != 30 || h.Before.Ref == nil || h.BeforeDays != 0 {
+		t.Fatalf("the history taken with the old settings was not set aside: %+v", h.Before)
+	}
+
+	// The slip is corrected an hour later.
+	tr = New(testTh, probed(512), nil, reload(t, tr.File()))
+	res = tr.Observe(now.Add(time.Hour), sample(1), Software{})
+	h = tr.File().Paths[gpuPath.Key]
+	if res.Paths[0].Status != model.DriftStable || h.Ref == nil || *h.Ref != wantRef || len(h.Days) != 30 || h.Days[0].Day != wantFirst+1 {
+		t.Fatalf("back to the old settings: %s (%s), %d days, reference %+v: want the history from before the change", res.Paths[0].Status, res.Paths[0].Reason, len(h.Days), h.Ref)
+	}
+	if len(res.Logs) != 1 || res.Logs[0] != "1 paths take up the history they had before the probe settings were changed: the settings are small_msg=1 large_msg=262144 iters=512 again" {
+		t.Fatalf("logs = %q", res.Logs)
+	}
+	// What was read with the other settings is set aside in turn, and is
+	// not mixed into the days of the history.
+	if h.Before == nil || h.Before.Probe != "small_msg=1 large_msg=262144 iters=256" || h.Before.Open == nil || h.Before.Open.Seen != 1 {
+		t.Fatalf("the run with the other settings: %+v", h.Before)
+	}
+	for _, d := range h.Days {
+		if d.BandwidthBPS != baseBW {
+			t.Fatalf("a daily value of %v in the history: the reading taken with the other settings was mixed in", d.BandwidthBPS)
+		}
+	}
+}
+
+// The history taken with the old settings is kept on 7 days with a run
+// under the new ones, and then dropped, with a log line. Until then the
+// settings can be changed back.
+func TestProbeSettingsGrace(t *testing.T) {
+	sample := []Sample{{RNIC: "rnic0", Endpoint: "gpu0", Reading: *reading(1)}}
+	for _, c := range []struct {
+		days int // days with a run under the new settings
+		back bool
+	}{{7, true}, {8, false}} {
+		tr := New(testTh, probed(512), nil, File{})
+		now := start
+		for i := 0; i < 20; i++ {
+			tr.Observe(now, sample, Software{})
+			now = now.Add(24 * time.Hour)
+		}
+		tr = New(testTh, probed(256), nil, reload(t, tr.File()))
+		var logs []string
+		for i := 0; i <= c.days; i++ { // the day of the change, and c.days more
+			// Several runs a day are one day.
+			for run := 0; run < 3; run++ {
+				logs = append(logs, tr.Observe(now.Add(time.Duration(run)*time.Hour), sample, Software{}).Logs...)
+			}
+			now = now.Add(24 * time.Hour)
+		}
+		kept := tr.File().Paths[gpuPath.Key].Before != nil
+		dropped := strings.Contains(strings.Join(logs, "\n"), "dropped the history 1 paths had under their previous probe settings: the new settings have been in use on 7 days with a run")
+		if kept != c.back || dropped == c.back {
+			t.Fatalf("%d days under the new settings: old history kept %v, drop logged %v", c.days, kept, dropped)
+		}
+		tr = New(testTh, probed(512), nil, reload(t, tr.File()))
+		res := tr.Observe(now, sample, Software{})
+		if got := tr.File().Paths[gpuPath.Key].Ref != nil; got != c.back {
+			t.Fatalf("back to the old settings after %d days: reference %v (%s), want it taken up again: %v", c.days, got, res.Paths[0].Reason, c.back)
+		}
+	}
+}
+
+// Only one history is set aside per path: a third set of settings lets the
+// oldest go. A history that holds nothing is not kept at all.
+func TestProbeSettingsKeepOneHistory(t *testing.T) {
+	sample := []Sample{{RNIC: "rnic0", Endpoint: "gpu0", Reading: *reading(1)}}
+	tr := New(testTh, probed(512), nil, File{})
+	now := start
+	// Nothing read yet: nothing to keep.
+	tr.Observe(now, nil, Software{})
+	tr = New(testTh, probed(256), nil, reload(t, tr.File()))
+	tr.Observe(now, sample, Software{})
+	if h := tr.File().Paths[gpuPath.Key]; h.Before != nil || h.Probe != "small_msg=1 large_msg=262144 iters=256" {
+		t.Fatalf("an empty history was set aside: %+v", h.Before)
+	}
+	now = now.Add(24 * time.Hour)
+	tr = New(testTh, probed(128), nil, reload(t, tr.File()))
+	tr.Observe(now, sample, Software{})
+	tr = New(testTh, probed(64), nil, reload(t, tr.File()))
+	tr.Observe(now, sample, Software{})
+	h := tr.File().Paths[gpuPath.Key]
+	if h.Before == nil || h.Before.Probe != "small_msg=1 large_msg=262144 iters=128" || h.Before.Before != nil {
+		t.Fatalf("set aside: %+v, want the history of the settings just before, and nothing behind it", h.Before)
+	}
+	// The dates of a history that is set aside follow the clock like the
+	// others: an unfinished day dated after it goes.
+	tr.Observe(now.Add(-24*time.Hour), nil, Software{})
+	if h := tr.File().Paths[gpuPath.Key]; h.Open != nil || h.Before.Open != nil {
+		t.Fatalf("open days dated after the clock were kept: %+v, %+v", h.Open, h.Before.Open)
 	}
 }

@@ -29,6 +29,12 @@ type Probe struct {
 // For spells the settings that apply to an endpoint of the given kind. The
 // memory warm-up applies to memory endpoints only, so that changing it
 // leaves the GPU paths their history.
+//
+// The spelling is part of the history file: a build that spells the same
+// settings differently, or adds a setting, starts every path of every host
+// over when it is installed (the history so far is kept for
+// probeGraceDays, see PathHistory.Before). Change it only for a setting that
+// changes what a reading measures.
 func (p Probe) For(kind model.EndpointKind) string {
 	s := fmt.Sprintf("small_msg=%d large_msg=%d iters=%d", p.SmallMsgBytes, p.LargeMsgBytes, p.Iters)
 	if kind == model.EndpointMemory {

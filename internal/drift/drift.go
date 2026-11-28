@@ -91,6 +91,11 @@ const (
 	// healDays is how many days a clock must stay behind the finished days
 	// of the history before it is trusted over them, and they are dropped.
 	healDays = 2
+	// probeGraceDays is on how many days with a run a path keeps the
+	// history it had under its previous probe settings. Until then, going
+	// back to those settings takes that history up again: a changed flag is
+	// more often a slip, or a change that is rolled back, than a decision.
+	probeGraceDays = 7
 	// MaxPaths bounds the paths of one history, stale ones included.
 	MaxPaths = 2048
 	// maxFindings bounds the findings one report carries, and maxChanges
@@ -177,6 +182,12 @@ type PathHistory struct {
 	// Probe). Readings taken with others are not comparable, so a path
 	// whose settings changed starts over.
 	Probe string `json:"probe"`
+	// Before is the history the path had under the probe settings before
+	// the last change, kept for a while in case the change is undone, and
+	// BeforeDays counts the days with a run since the change. A history
+	// that is kept this way keeps none itself.
+	Before     *PathHistory `json:"before,omitempty"`
+	BeforeDays int          `json:"before_days,omitempty"`
 	// Absent counts the days with an observed run on which the topology did
 	// not have the path; 0 while it has it.
 	Absent int        `json:"absent,omitempty"`
@@ -357,7 +368,7 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 		bySample[[2]string{s.RNIC, s.Endpoint}] = s.Reading
 	}
 	var findings []model.DriftFinding
-	restarted := map[string]int{}
+	restarted, resumed, expired := map[string]int{}, map[string]int{}, 0
 	oldest := -1 // the first day of the oldest reference behind a finding
 	for _, p := range t.paths {
 		h := t.entry(p)
@@ -366,8 +377,16 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 			continue
 		}
 		if h.Probe != p.Probe {
-			restarted[h.Probe+" -> "+p.Probe]++
-			*h = PathHistory{Probe: p.Probe}
+			if from, again := h.reprobe(p.Probe); again {
+				resumed[p.Probe]++
+			} else {
+				restarted[from+" -> "+p.Probe]++
+			}
+		} else if h.Before != nil && newDay {
+			if h.BeforeDays++; h.BeforeDays > probeGraceDays {
+				h.Before, h.BeforeDays = nil, 0
+				expired++
+			}
 		}
 		h.Absent = 0
 		h.roll(day)
@@ -383,7 +402,14 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 		}
 	}
 	for _, change := range sortedKeys(restarted) {
-		res.Logs = append(res.Logs, fmt.Sprintf("%d paths start a new history: their readings were taken with other probe settings (%s) and are not comparable", restarted[change], change))
+		res.Logs = append(res.Logs, fmt.Sprintf("%d paths start a new history: their readings were taken with other probe settings (%s) and are not comparable; the history so far is kept for %d days with a run, and is taken up again if the settings are changed back",
+			restarted[change], change, probeGraceDays))
+	}
+	for _, probe := range sortedKeys(resumed) {
+		res.Logs = append(res.Logs, fmt.Sprintf("%d paths take up the history they had before the probe settings were changed: the settings are %s again", resumed[probe], probe))
+	}
+	if expired > 0 {
+		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history %d paths had under their previous probe settings: the new settings have been in use on %d days with a run", expired, probeGraceDays))
 	}
 	if n := t.expire(newDay); n > 0 {
 		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history of %d paths the topology has not had on %d days with a run", n, staleDays))
@@ -504,6 +530,27 @@ func (t *Tracker) entry(p PathIdent) *PathHistory {
 	h := &PathHistory{Probe: p.Probe}
 	t.f.Paths[p.Key] = h
 	return h
+}
+
+// reprobe moves the history to the probe settings probe, which are not the
+// ones its readings were taken with (from). The history so far is set aside
+// (Before) and a new one starts, unless the history set aside earlier was
+// taken with probe: then the two change places, and again is true. Only one
+// history is set aside, so an older one goes, and one that holds nothing is
+// not kept.
+func (h *PathHistory) reprobe(probe string) (from string, again bool) {
+	old := *h
+	old.Before, old.BeforeDays, old.Absent = nil, 0, 0
+	if b := h.Before; b != nil && b.Probe == probe {
+		*h, again = *b, true
+	} else {
+		*h = PathHistory{Probe: probe}
+	}
+	h.Before, h.BeforeDays = nil, 0
+	if old.Ref != nil || len(old.Days) > 0 || old.Open != nil {
+		h.Before = &old
+	}
+	return old.Probe, again
 }
 
 // evictStale drops the path the topology has lacked for the most days (the
@@ -989,15 +1036,27 @@ func shapeOf(s signal, ds []Day, change float64) (model.DriftShape, int) {
 	return model.DriftShapeSustained, 0
 }
 
+// each calls fn for every history of the file: that of each path, and the
+// one a path has set aside under its previous probe settings. The dates of
+// both follow the same clock.
+func (f *File) each(fn func(*PathHistory)) {
+	for _, h := range f.Paths {
+		fn(h)
+		if h.Before != nil {
+			fn(h.Before)
+		}
+	}
+}
+
 // newestDay is the latest day the history holds a reading of; 0 when it
 // holds none.
 func (f *File) newestDay() int {
 	newest := f.newestClosedDay()
-	for _, h := range f.Paths {
+	f.each(func(h *PathHistory) {
 		if h.Open != nil && h.Open.Day > newest {
 			newest = h.Open.Day
 		}
-	}
+	})
 	return newest
 }
 
@@ -1005,24 +1064,24 @@ func (f *File) newestDay() int {
 // holds none.
 func (f *File) newestClosedDay() int {
 	newest := 0
-	for _, h := range f.Paths {
+	f.each(func(h *PathHistory) {
 		if n := len(h.Days); n > 0 && h.Days[n-1].Day > newest {
 			newest = h.Days[n-1].Day
 		}
-	}
+	})
 	return newest
 }
 
 // dropOpenAfter removes the unfinished days dated after day and returns how
-// many paths had one.
+// many there were.
 func (f *File) dropOpenAfter(day int) int {
 	n := 0
-	for _, h := range f.Paths {
+	f.each(func(h *PathHistory) {
 		if h.Open != nil && h.Open.Day > day {
 			h.Open = nil
 			n++
 		}
-	}
+	})
 	return n
 }
 
@@ -1037,12 +1096,12 @@ func (f *File) redate(day int) {
 	for i := range f.Events {
 		f.Events[i].Day = min(f.Events[i].Day, day)
 	}
-	for _, h := range f.Paths {
+	f.each(func(h *PathHistory) {
 		for s, v := range h.Drifted {
 			v.Since = min(v.Since, day)
 			h.Drifted[s] = v
 		}
-	}
+	})
 	f.LastDay = min(f.LastDay, day)
 }
 
@@ -1052,15 +1111,15 @@ func (f *File) redate(day int) {
 // dated day itself stays, and what is not a reading is moved to day
 // (redate). It returns how many daily values and references went.
 func (f *File) dropAfter(day int) (days, refs int) {
-	for _, h := range f.Paths {
+	f.each(func(h *PathHistory) {
 		if h.Ref != nil && h.Ref.To > day {
 			days += len(h.Days)
 			if h.Open != nil {
 				days++
 			}
 			refs++
-			*h = PathHistory{Probe: h.Probe, Absent: h.Absent}
-			continue
+			*h = PathHistory{Probe: h.Probe, Absent: h.Absent, Before: h.Before, BeforeDays: h.BeforeDays}
+			return
 		}
 		keep := h.Days[:0]
 		for _, d := range h.Days {
@@ -1074,7 +1133,7 @@ func (f *File) dropAfter(day int) (days, refs int) {
 			h.Open = nil
 			days++
 		}
-	}
+	})
 	f.redate(day)
 	return days, refs
 }

@@ -16,9 +16,11 @@ import (
 // rejectedSuffix names the one file an unusable history is set aside as.
 const rejectedSuffix = ".rejected"
 
-// maxFileBytes bounds what Load reads: several times the largest history
-// the tracker writes (MaxPaths summaries of a few kilobytes each).
-const maxFileBytes = 32 << 20
+// maxFileBytes bounds what Load reads. It is above the largest history the
+// tracker can write: MaxPaths paths of at most 9 kB each, every one with a
+// second history set aside after a change of probe settings, and the
+// software changes.
+const maxFileBytes = 64 << 20
 
 // LoadStatus is what Store.Load found.
 type LoadStatus int
