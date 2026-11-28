@@ -21,6 +21,7 @@ paths and links, and which diagnoses it reports. For running the daemon see
 - [Link localization](#link-localization)
 - [Discovery](#discovery)
 - [Diagnoses](#diagnoses)
+- [Drift against the host's own history](#drift-against-the-hosts-own-history)
 - [Mutual probe](#mutual-probe)
 - [Bus utilization](#bus-utilization)
 - [Simulation](#simulation)
@@ -89,6 +90,7 @@ Each is a flag on both binaries, alongside the other tuning flags. Fractions are
 | `--mutual-timeout` | 500ms | How long one mutual probe waits for its reply (ToN'24 §IV-A-2). |
 | `--mutual-interval` | off | Opt-in mutual probe schedule. Needs `ud`. ToN'24 uses 100ms. See [Mutual probe transports and schedule](#mutual-probe-transports-and-schedule). |
 | `--mutual-window` | 20s | Window of the `--mutual-interval` schedule; see [Mutual probe transports and schedule](#mutual-probe-transports-and-schedule). |
+| `--drift-th` | 0.05 | With `--drift-tracking`: how much worse than its own reference a path's bandwidth or latency must read to be `drifted`; see [Drift verdict](#drift-verdict). Between 0.01 and 0.5. |
 
 ## Triggers
 
@@ -717,6 +719,729 @@ They are reported as `rnic_cross_rail_unreachable`:
 | Some cross-rail pairs answer, and a group of RNICs reaches no RNIC outside it | medium | The group is cut off from the rest of the host, for example RNICs cabled to the wrong switch ports and left on an isolated subnet (ToN #14). Every group but the largest is named. When the largest is tied, every group is. A dead RNIC without a same-rail pair looks the same. |
 | One cross-rail pair times out while both RNICs reach others | medium | The route between those two subnets. |
 | No cross-rail pair answers at all | low | The rails do not reach each other, uniformly. Isolated rails look like this by design, and so does a ToR or fabric routing fault, so it is one note naming every RNIC involved. |
+
+## Drift against the host's own history
+
+Every verdict above compares one run with a threshold that is 20% wide
+(`--abnormal-th`) and was measured once: a Fig.4 default, or a calibrated
+floor shared by a hardware class. Hardware also degrades below that
+threshold. A GPU or RNIC that runs hotter than it used to throttles earlier,
+a link's signal margin decays into retries, and a firmware, driver or kernel
+update costs a few percent. A path that has lost 8% reads `normal` on every
+run.
+
+`--drift-tracking` (daemon only, opt-in, needs `--state-dir`) keeps each
+path's idle readings over months and compares the path with itself. It
+changes no path status, link status or cause. The daemon reports what it
+finds in a section of its own, described under
+[How drift is reported](#how-drift-is-reported).
+
+It is opt-in for two reasons. Its thresholds have been exercised on the
+simulator and on synthetic series only, not on RDMA hardware. It also adds
+eight series per path.
+
+### What enters the history
+
+Only a confirmed idle-trigger run of the daemon feeds the history. These do
+not:
+
+- a run the idle hold discarded ([Triggers](#triggers)), whose readings were
+  taken on a host that turned busy;
+- a busy-mode run, which has no idle readings;
+- an idle-mode run that a mutual-probe alarm started. `--idle-gate-command`
+  does not gate it, so it can land in a pause of a scheduler job, which is
+  the case the gate exists for;
+- a one-shot run (`hostpingctl diagnose`, `hostping --once`,
+  `hostpingctl calibrate`);
+- a run during which a CPU package was loaded
+  ([CPU load](#cpu-load-on-an-idle-host)). Load on a package slows the paths
+  through it without making them `abnormal`.
+
+Within a run, a path contributes a reading only when the run judged it
+clean. Left out are:
+
+- a path that is `abnormal` on bandwidth, or whose `latency_status` is
+  `abnormal`. A fault must not become the reference, and the existing
+  diagnoses already report it;
+- a path that carries `bw_recheck`. The reading the history would store is
+  the sweep's, which its own paired re-read either overruled or confirmed as
+  a fault;
+- a path whose latency the recheck or the locality check cleared
+  (`recheck_cleared`, `locality_shift`), or that is `cpu_busy`. The sweep
+  reading was high for the time or the NUMA node it was taken in;
+- a path that is `uncertain` with `host_shift`, `cpu_busy`, `rnic_busy` or
+  `no_path`. A path that is `uncertain` with `non_affinitive`,
+  `below_ceiling` or `no_ceiling` is kept. It met its baseline, and the
+  reason only says that a baseline alone does not prove it healthy
+  ([Baselines](#baselines)). Its reading is as good as that of a `normal`
+  path, and a path that sits `below_ceiling` is one whose level is worth
+  following;
+- a path with no bandwidth, p50 or p99 reading, or with one outside 1 to
+  10^18 (bit/s, ns), which no probe reads.
+
+A reading is three signals taken by one probe: the bandwidth, and the
+small-message latency p50 and p99. A path that stops giving clean readings
+keeps its reference and becomes unknown.
+
+A reading depends on the probe settings it was taken with. `--small-msg` is
+the message the latency is the latency of, `--large-msg` and `--small-msg`
+together give the bandwidth (Eq.1), `--iters` is the number of samples the
+p50 and p99 are drawn from, and `--mem-warmup` changes what a memory path
+reads. A reference taken with other settings is not a reference for today's
+readings. The history therefore records these settings per path (the warm-up
+for memory paths only), and a path whose settings differ from the recorded
+ones starts a new history, with one log line. Comparing across the change
+would report every path as drifted hardware on the day an operator changed a
+flag, and the findings would never clear. No other flag changes what a clean
+reading measures.
+
+The history so far is not dropped when the settings change. It is set aside
+with the path, and the path takes it up again when the settings are changed
+back. A changed flag is more often a slip in a configuration file, or a
+change that is rolled back, than a decision, and dropping at once made one
+run with `--iters 256` cost months of history, with nothing kept and no way
+back. The history set aside is dropped once the new settings have been in
+use on 7 days with a run, the time the new history takes to form its own
+reference. One history is set aside per path: a third set of settings lets
+the oldest go. The same grace covers a build that changes a default or the
+way the settings are recorded, which would otherwise start every path of
+every host over at once, with no way back on a rollback.
+
+### Daily values
+
+The history does not keep runs. It keeps one value per signal per UTC day:
+the median of that day's readings.
+
+A day is the unit because the number of runs says nothing about elapsed
+time. An idle host adds 288 runs a day at the default `--idle-interval`, and
+a host that is idle for an hour a week adds a dozen. Consecutive runs are
+also not independent: a memory subsystem that sits in a slower state stays
+there for minutes ([Bandwidth recheck](#bandwidth-recheck)). A daily median
+gives every day one vote and removes the time of day.
+
+A day keeps at most 16 readings. When it holds 16, every other one is
+dropped and from then on every second reading is kept, then every fourth,
+and so on. The kept readings stay evenly spread over the day, and their
+median is an order statistic of real readings. A streaming estimate would
+need tuning and is not exact for a day with five runs.
+
+A path keeps its last 30 daily values, whatever their dates. A day counts
+once it is over, so the verdict of a path changes at most once a day.
+
+The window is counted in daily values and not in calendar days, and nothing
+leaves it for its age. A window of 30 calendar days would be emptied by one
+run under a clock that reads a month ahead ([Clock](#clock)), and a host that
+was off for a month would come back without the days its next verdict is
+compared with. Whether old days may still be judged is a separate rule: only
+days within the last 14 calendar days count as recent
+([Drift verdict](#drift-verdict)).
+
+### Reference
+
+A path's reference is the median of its first 7 daily values, per signal.
+It is formed once and then kept.
+
+- It is the path's own level, not a baseline. A baseline is one value per
+  distance class, and a calibrated one is a floor for a hardware class
+  ([Calibration](#calibration)). Healthy paths of one class differ by several
+  percent, so no class value can show that one path lost 5%.
+- It does not move. A reference that followed the recent weeks would follow
+  a slow drift and never see it. Against a fixed one, a decay of 5% over six
+  months is reported when it has added up to 5%.
+- It needs 7 days with a clean reading. They need not follow each other: a
+  host that is idle on one day a week forms its reference in seven weeks.
+- A changed `--baseline-file` does not reset it. A fleet file is edited for
+  reasons that have nothing to do with a host, such as a section for another
+  hardware class, and a reset costs at least ten days in which nothing can be
+  judged.
+- A kernel, firmware or hostping update does not reset it. A regression
+  after an update is one of the things tracking is there to show. The update
+  is recorded instead ([Software changes](#software-changes)).
+- A change of the probe settings does reset it, for the paths the setting
+  applies to ([What enters the history](#what-enters-the-history)).
+- A path that reads better than its reference is `stable`, with a negative
+  change. The reference is not raised. A rule that raised it would turn one
+  unusually good week into a drift finding for the weeks after it.
+
+A path is identified by what it physically is: the PCI address of its RNIC,
+the PCI address of its GPU or the ID of its memory node together with the
+number of memory nodes, and its distance. RNIC and endpoint IDs are positions
+in the sorted device lists, so excluding or adding one device renumbers the
+others, and a history keyed by ID would continue under another path. A device
+at another PCI address, a path whose distance changed, and every memory path
+after sub-NUMA clustering is turned on or off start a new history. GPU paths
+keep theirs across such a change, because they are the same hardware.
+
+What tracking cannot see:
+
+- A host that was already degraded when tracking began. Its reference is the
+  degraded level. The distance baselines are the only check on it.
+- A device replaced by the same model at the same PCI address. Its paths
+  continue the old history, and a replacement that reads lower is reported
+  as a step on the day of the replacement. Reset the history after such a
+  replacement ([operations](operations.md#tracking-slow-drift)).
+
+The history of a path the topology no longer has is kept in case the device
+comes back (a GPU that fell off the bus, an RNIC excluded for a while). It is
+dropped once the daemon has observed idle runs on more than 90 days without
+the path. Days are counted by runs, not by the calendar, for the reason the
+window is: one run under a clock that reads ahead is one day.
+
+### Drift verdict
+
+Each path has a `drift` status after every tracked run:
+
+- `unknown`, with one of these reasons:
+  - `collecting_reference`: fewer than 7 daily values so far.
+  - `few_recent_days`: fewer than 3 daily values after the reference within
+    the last 14 calendar days. The tracking is young, the host was off or
+    busy, or the path keeps being left out.
+  - `clock_behind`: see [Clock](#clock).
+  - `not_tracked`: the history holds 2048 paths and all of them are in the
+    topology.
+  - `history_blocked`: see [History file](#history-file).
+- `stable`: every signal reads within the threshold of its reference.
+- `drifted`: at least one signal does not.
+
+Unknown is never "no drift". The earliest verdict comes with the run of the
+11th day: 7 days of reference, 3 recent days, and the day they are judged
+on.
+
+The recent level of a signal is the median of the last 7 daily values that
+lie after the reference and within the last 14 calendar days. Its change is
+how far it lies on the worse side of the reference, as a fraction of the
+reference: lower for bandwidth, higher for the latencies. A signal becomes
+drifted when its change reaches its threshold, the larger of:
+
+- `--drift-th` (default 0.05, between 0.01 and 0.5), and
+- three times the scatter of the path's daily values, as a fraction of the
+  reference ([Scatter](#scatter)).
+
+It stops being drifted when both of these hold:
+
+- its change is back inside half the threshold, and
+- at most one of its recent days still reads worse than the reference by
+  the whole threshold.
+
+The first is on the median of the recent days and the second on the days
+themselves, and each is there for a reason:
+
+- Half the threshold, because a path that sits near the threshold must not
+  change its verdict with every day's noise. A path that hovers between
+  half the threshold and the threshold keeps the verdict it had.
+- The single days, because a device that is degraded on some days and fine
+  on others has a recent median that jumps between its two levels as the
+  share of bad days in the week changes. A rule on the median alone would
+  report the path and take the report back again and again while the device
+  is as degraded as before. Two bad days among the recent seven keep the
+  verdict.
+- The single days by the whole threshold and not by half of it, because
+  noise must be able to leave. A healthy path that was reported for a low
+  estimate of its scatter has, once the estimate is right, single days at
+  half the threshold all the time: half the threshold is one and a half
+  times its scatter. Counted by half, such verdicts last a median of 14 to
+  19 days instead of 6 to 7, and the longest 43 to 76 days instead of 18 to
+  29 ([On synthetic series](#on-synthetic-series)).
+
+The threshold is computed from the path's window with every run, for a
+drifted signal as for any other. An earlier form froze it at the value it
+had when the signal drifted, so that a degradation could not raise it by its
+own movement, and let it rise only by scatter seen on the better side of the
+reference. That kept false verdicts for months, and some for good. A false
+verdict comes from a reference week that happened to be good, and such a
+path has no days on the better side of its reference. And the threshold that
+was frozen was often taken from a window of 10 to 20 values, which is too
+few to know a path's scatter by. What keeps a degradation from raising its
+own threshold is now in how the scatter is read ([Scatter](#scatter)), and
+does not depend on the reference.
+
+The verdict before a gap is remembered through the gap, but a path without
+3 recent days is `unknown`, not what it was.
+
+Medians do the outlier handling. One bad run does not move its day, and
+three bad days in seven do not move the recent level or the reference.
+
+The threshold in force is reported, because the rule above cannot be read
+off `--drift-th` alone. Every judged path has it per signal
+(`hostping.path.drift.threshold_ratio`), and every finding has it together
+with the number of recent days that read worse by it (`threshold`,
+`worse_days`, `recent_days`). A change above `--drift-th` that is not
+reported is a path whose threshold is higher, and a finding whose change is
+below its threshold is a signal that has not left yet.
+
+When a signal stops being drifted, the log says which of two things
+happened. It `recovered` when its change is back below half the threshold it
+drifted at, which is kept in the history for this. Otherwise it `is no
+longer counted as drifted`, with the threshold now in force: `--drift-th`
+was raised, or the path has shown that it scatters. The path has not moved
+back in that case, and the log must not say that it has.
+
+### Scatter
+
+The scatter guards against a threshold that lies inside a path's own noise.
+It is an estimate of the standard deviation of the path's daily values
+around their level, read from the window once the window holds 8 values.
+
+It starts from the day-to-day scatter: the mean absolute difference between
+consecutive daily values, without the largest fifth of the differences,
+divided by 0.790 (the value of that mean for independent normal values with
+a standard deviation of 1). Differences of neighbours see neither a slow
+trend, whose share of one difference is small, nor a step, which is one
+large difference and is among those left out. The estimate can therefore be
+taken from the very days that drift. The mean of the differences is used
+and not their median, because it varies less from one window to the next:
+an estimate that comes out too small now and then is what reports noise as
+drift.
+
+Noise moves a path to both sides of its level. Degradation moves it between
+two levels. A device that is degraded on some days and fine on others moves
+as much from day to day as a noisy path does. That movement is the
+degradation, and counting it as scatter is what let a path that read 15% low
+on two days out of three raise its own threshold past 15% and be reported as
+recovered. The day-to-day scatter therefore counts only as far as the path's
+own days bear it out: up to a few times the larger of two estimates of the
+scatter that the days themselves show.
+
+- Against the reference: how far the path's best days (the 10th percentile
+  of the window, counted from the better end) lie on the better side of the
+  reference, divided by 1.2816, the distance of that percentile from the
+  mean of a normal distribution in standard deviations. It is 0 when the
+  best days are no better than the reference. This is what shows a path
+  that swings around its reference between two levels.
+- Among the days at one end of the window: how far the best days lie from
+  the good days (the 25th percentile), and how far the worst days (the 90th
+  percentile) lie from the bad days (the 75th), each divided by 0.6071, the
+  distance between those two percentiles of a normal distribution. The
+  smaller of the two counts. A path that only scatters has its days spread
+  out at both ends. A path with a healthy and a degraded level has days
+  that sit together at one end at least, whatever the share of its degraded
+  days: with fewer healthy days than a quarter, the worse end is the tight
+  one. Degraded days of varying depth do not hide healthy days that sit
+  together, because the better end is then the tight one. This estimate
+  does not depend on the reference. A reference is a median of 7 values and
+  lies off the path's true level by a share of the scatter, and where it
+  lies on the better side, the first estimate sees no scatter at all.
+
+In a young window the good days are the 7th best value instead, and the bad
+days the 7th worst, with the distance between percentiles to match, until
+the window holds 25 values and the quarter reaches that far. A quantile
+between the best two or three of 10 values is too rough to hold a threshold
+up, and the first verdicts of a path would report noise. Seven is the
+number of reference days: while they are in the window, and were healthy,
+the 7th best value is a healthy one, so a degradation that begins right
+after the reference is still told from scatter.
+
+How far the day-to-day scatter may exceed what the days show is 4 times for
+a signal that is not drifted and 3 times for one that is. The estimate
+among the days of one end is rough: for 30 normal values it comes out below
+a third of their true scatter in 6% of the windows, and below a quarter in
+2%. With 3 times for both, a healthy path can be reported whenever the
+estimate comes out below a third, and the drifted path-days of healthy
+paths are 1.1 to 1.7 times those of 4 and 3
+([On synthetic series](#on-synthetic-series)). With 4 times for both, a
+degradation on some days is let go more easily on a path whose healthy days
+scatter: with healthy days that scatter by 1% and a path that reads 15% low
+on 55% of its days, the path is `drifted` on 75% of the days instead of
+84%. So it takes more to be reported than to stay reported.
+
+The scatter of the 7 reference values is not used. The first form of this
+rule took the larger of it and the window's, so that a path which reads at
+two levels from day to day was not reported when the lower level took over.
+Seven values make a rough estimate, and one that never expired: two days
+that read 10% low among the seven raised the threshold of the path to about
+12% for good, and nothing showed it.
+
+What these choices cost:
+
+- A path that read at a lower level on a minority of its reference days and
+  reads there on most days now is reported, at a threshold of `--drift-th`.
+  Seven reference days cannot tell a path with two healthy levels
+  ([operations](operations.md#hosts-with-dynamic-uncore-or-memory-power-management))
+  from a device that is degraded on some days, and the tracker takes the
+  pattern for the second. The first form took it for the first, which hid
+  a throttling device. Where the two levels are healthy, the finding stays
+  until the lower level is rare again; raise `--drift-th` above the distance
+  between the levels there. A synthetic path that reads at two levels 8%
+  apart, each on half of its days, is `drifted` on 27% of its days. A path
+  that swings to both sides of its reference is not affected, once its
+  window shows the swing: one that reads 6% low and 6% high in turn after a
+  quiet reference week can be reported with its first verdict, on two low
+  days out of three, and is taken back the day after.
+- A device that is degraded on a minority of days is reported in the weeks
+  in which its bad days are the majority of the recent seven, and the
+  report is taken back in a week with one bad day or none. On synthetic
+  paths that read 15% low on 30% of their days, a path is `drifted` on 32%
+  of the days and its verdict is taken back 2.5 times in four months. At
+  55% of the days it is `drifted` on 90% of the days and taken back 1.4
+  times, and at 75% on all of them and taken back 0.1 times. Under the
+  first form the path at 55% was `drifted` on 31% of the days, and was
+  logged as recovered 5.2 times.
+- A degradation on some days is told from scatter by the healthy days that
+  sit together. The more they scatter themselves, the larger it has to be:
+  about 12 times their scatter to be reported, and 9 times to stay
+  reported. A path that reads 15% low on 55% of its days is `drifted` on
+  90% of the days when its healthy days scatter by 0.5%, and on 84% when
+  they scatter by 1%. With healthy days that scatter by 2%, a loss of 15%
+  on a share of days that grows to 70% is `drifted` on 58% of the days once
+  the share has grown, and its verdict is taken back 1.4 times in 80 days.
+  With the threshold frozen it stayed reported on 78% of them: this is what
+  not freezing the threshold costs. A second series, measured apart from
+  the one above, puts the loss on 65% of the days from the start. The share
+  of days on which the path is `drifted`, by the loss and by the scatter of
+  the healthy days (0.5%, 1%, 2%, 3%): a loss of 15% gives 97%, 94%, 48%
+  and 18%; a loss of 10% gives 97%, 71%, 16% and 5%; a loss of 8% gives
+  95%, 49%, 8% and 2%. From a scatter of 2% on, this is about what the
+  first form gave (48%, 25% and 13% at 2%). A loss that stays is not
+  affected: with a scatter of 2%, a step of 8% is `drifted` on every day.
+  And a degradation without levels, a
+  loss that is different every day and spread evenly from none to much, has
+  no days that sit together: it reads as a noisy path, and is reported only
+  when its median passes three times its day-to-day scatter.
+- Low days among the 7 reference days hold the first verdicts up while the
+  window is young, because the 7th best value is then not a healthy one. A
+  lasting loss of 8% right after a reference week with two days 10% low is
+  reported on day 17 instead of day 11. They do not hold anything up once
+  the window has grown past them.
+- A host whose level differs by weekday can form its reference on the
+  better days and be reported on the others. On synthetic hosts that read
+  6% higher at weekends, none of 300 is reported when every day is read, or
+  when every day is read during the reference and only weekdays later. When
+  most of the 7 reference days are weekend days and only weekdays are read
+  later, 83 of 300 are. The first form reported none of them,
+  because the scatter of the reference covered the weekday level.
+
+The factor of three on the scatter is on the scatter of single days, not on
+that of the two medians being compared, which is about two thirds of it. The
+threshold is therefore about 4.5 standard deviations of the comparison.
+
+### Shape
+
+A drifted signal carries the shape of its change inside the window of 30
+daily values.
+The shape separates the causes the operator looks for:
+
+- `step`: the best single step through the window accounts for at least two
+  thirds of the change, and fits the window better than a straight line
+  does. The step is the split of the window, with at least 3 days on each
+  side, that leaves the least total absolute deviation from the medians of
+  its two sides. The line is the Theil–Sen fit (the median slope between
+  every two days), and "better" compares the total absolute deviation left
+  by each. `step_on` is the first day at the new level. A step points at one
+  event: an update, a replaced or reseated part.
+- `gradual`: not a step, and the Mann–Kendall trend test over the daily
+  values rejects "no trend" at the one-sided 1% level. This is aging or a
+  slow thermal rise.
+- `sustained`: neither. The signal reads worse than its reference throughout
+  the window. The change is older than the window, or too slow to resolve in
+  30 days.
+- `unknown`: the window holds fewer than 8 daily values.
+
+The step is fitted over whole sides and not over a few days around the
+split. With a few days, day-to-day scatter of the size the noise guard
+admits would produce a step of that size somewhere in the window. The
+comparison with a line is what keeps a decline that began inside the window
+from reading as a step in its middle: its best step carries well over half
+of the change, but a line describes it better.
+
+### On synthetic series
+
+No hardware series exists yet to set these constants by. The tests hold
+them to synthetic ones instead (`internal/drift/noise_test.go`): a level, a
+decay or a step, one reading a day, with independent normal scatter of the
+daily values. The same generator over 1000 paths each gives:
+
+| Series | Scatter 0.5% | 1% | 2% | 3% | 5% |
+| --- | --- | --- | --- | --- | --- |
+| Level only, one year: paths ever `drifted` | 0 | 0 | 1 | 4 | 10 |
+| Decay of 0.3% a day: paths found within 40 days | 1000 | 1000 | 996 | 822 | |
+| Decay: day of the decay it is found on (median of those found) | 21 | 21 | 24 | 31 | |
+| Decay, 40 days in: findings read `gradual` | 100% | 100% | 99% | 93% | |
+| Decay, 25 days in (the window still holds days before it): `gradual` | 100% | 97% | 73% | 65% | |
+| Step of 8%: paths found within 30 days | 1000 | 1000 | 990 | 691 | |
+| Step of 8%: days until it is found (median) | 4 | 4 | 5 | 10 | |
+
+A healthy path that is reported matters by how long it stays reported, not
+only by whether it ever is. Healthy paths with noise only, 2000 of each kind
+over one year, under the three forms the rule has had: the first (the
+scatter as it came, a verdict let go on the median alone), the second (the
+threshold frozen when the signal drifted, a verdict let go on single days),
+and this one.
+
+| Healthy paths, noise only | First | Frozen | Now |
+| --- | --- | --- | --- |
+| All three signals scatter by 2%: paths ever `drifted` | 8 | 14 | 9 |
+| Drifted path-days | 57 | 627 | 80 |
+| Days a verdict lasts, median and longest | 6, 18 | 26, 176 | 6, 18 |
+| Bandwidth and p50 scatter by 1%, p99 by 5%: paths ever `drifted` | 18 | 34 | 15 |
+| Drifted path-days | 170 | 1538 | 185 |
+| Days a verdict lasts, median and longest | 6, 35 | 24, 185 | 7, 24 |
+| p99 scatters log-normally by 5%: paths ever `drifted` | 32 | 35 | 24 |
+| Drifted path-days | 190 | 1932 | 223 |
+| Days a verdict lasts, median and longest | 4, 29 | 23, 355 | 7, 29 |
+| 200 hosts of 40 paths, p99 log-normal by 3%, 5%, 10%: host-days with a path reported | 0.6%, 0.8%, 0.9% | 5.2%, 7.2%, 7.7% | 0.85%, 1.0%, 1.0% |
+
+Under the frozen threshold 5 of the 2000 paths of the last kind were still
+`drifted` when the year ended; now none is, in any of the three. The same
+three kinds, 500 paths each, are a test
+(`TestNoiseVerdictsEndAndDegradationStays`), together with a path that reads
+15% low on two days out of three, which the first form reported and took
+back, and which this one reports six days after it begins and keeps
+reported.
+
+Read with care:
+
+- The first table scatters the bandwidth only. A path has three signals,
+  and each can be the one that is reported. With all three scattering by
+  1%, 2% and 3%, 0, 6 and 28 of 1000 paths are reported within a year.
+- A path whose daily medians scatter by 3% cannot show a step of 8%
+  reliably, because the threshold is then about 9%. That is the price of
+  the noise guard, and the `change_ratio` series still shows the level.
+- A young decay under a scatter of 2% or more reads as `step` in a quarter
+  of the cases and more. The shape of a finding is evidence, not a verdict.
+- Scatter that is skewed to the worse side, as a tail latency is, is spread
+  out less at its better end than normal scatter of the same size, and the
+  better end is then the one that counts ([Scatter](#scatter)). With a
+  log-normal p99 whose logarithm scatters by 0.05, 0.1, 0.2 and 0.3, 9, 9,
+  9 and 12 of 1000 paths are reported within a year.
+- Scatter that is not independent from day to day is not noise to this
+  rule. A level that wanders by ±2% over a quarter (a sine with a period of
+  90 days, a random phase and a scatter of 0.5%) is not reported. One that
+  wanders by ±3% is reported on 283 of 1000 paths within a year, for 10% of
+  the days, and one that wanders by ±4% on 433, for 18% of the days: the
+  paths whose reference week fell near the top of the wander, in the weeks
+  near its bottom. Tracking cannot tell such a wander from a drift that
+  reverses: both are a path that reads worse than in its reference week.
+  Where healthy paths wander like that, raise `--drift-th`.
+
+### Temperature
+
+A finding says what the temperature of the path's devices did between the
+reference days and the recent days. A path that slowed while a device on it
+runs hotter is consistent with thermal throttling, which reverses when the
+temperature does. One that slowed at a steady temperature is not explained
+that way.
+
+The monitor read no temperature before this. The tracker reads only sensors
+that belong to a device on the path, found by the device's own PCI address:
+
+- the hwmon devices registered under the PCI function
+  (`/sys/bus/pci/devices/<BDF>/hwmon/hwmon*/temp*_input`). An RNIC driver
+  that exposes its sensors puts them there, and so does the DRM driver of an
+  AMD GPU. Reading them needs no privilege.
+- `nvidia-smi --query-gpu=pci.bus_id,temperature.gpu`, for a GPU without a
+  hwmon device. The NVIDIA driver registers none. This is one more bounded
+  `nvidia-smi` run per idle run, keyed by PCI address like the utilization
+  query.
+
+A device with several sensors (an RNIC's ASIC and its plugged modules) is
+represented by the hottest. A reading outside −50 to 200 °C is a missing or
+faulted sensor and is dropped. Board, CPU and DIMM sensors are not read,
+because nothing in sysfs says which path's hop they sit on. A memory
+endpoint therefore has no temperature, and for a memory path only the RNIC
+is compared.
+
+The temperatures are read once, when an idle-trigger run ends, while the
+devices are as warm as the probes left them. They go through the same daily
+medians as the readings. A finding's `temperature.status` is:
+
+- `rose`: a device reads at least 5 °C hotter in the recent days than in the
+  reference days.
+- `steady`: every device of the path that can have a sensor (the RNIC, and a
+  GPU endpoint) was read on both sides, and none rose.
+- `unknown`, with `<device>: no_sensor`, `no_reference_reading` or
+  `no_recent_reading`: a device was not read on one side. A device that was
+  not read is never taken as steady.
+
+`devices` lists the two temperatures of every device that was compared.
+
+This is a correlation and is reported as one. hostping does not conclude
+"thermal throttling" from it. The 5 °C step is a fixed constant, far above
+the 1 °C resolution of the sensors, and has not been validated on hardware.
+Under `--sim` there is no sensor and the status is always `unknown`.
+
+### Software changes
+
+With each tracked run the daemon reads the kernel release
+(`/proc/sys/kernel/osrelease`) and each RNIC's firmware version (`fw_ver` of
+its verbs device), and knows its own build (version and commit). A value
+that differs from the stored one is recorded with the day it was first seen.
+A value that cannot be read is not a change, and neither is a build that
+cannot name itself (a development build without a version and a commit).
+
+The hostping build is recorded because another build may read the same
+hardware differently: a changed probe, another default. Unlike a change of
+the probe settings it does not start a new history. Most upgrades change
+nothing about the readings, and a regression that comes with one should be
+seen against the reference from before it.
+
+The history keeps the last 4 changes of each component: of the kernel, of
+hostping, and of each RNIC's firmware. A single list of the last 16, as an
+earlier form had, lets two firmware updates of a host with eight RNICs push
+out the kernel change that a finding is about.
+
+A report names the changes once, for the whole drift section: those recorded
+since the oldest reference behind one of its findings began, so that a
+`step` can be matched against the update that came with it. Firmware changes
+of several RNICs from one version to another on one day are one entry with
+the number of RNICs. Naming them in every finding made a report with 32
+findings 63 kB. A section carries the 16 newest entries and counts the rest
+in `software_changes_omitted`. A report without a finding names none. GPU
+driver versions and RNIC driver versions are not read.
+
+### Clock
+
+Days are counted by the wall clock, which can be wrong. A host can boot with
+a reset RTC and read years behind until time synchronization corrects it, or
+read ahead for the same reason, and the daemon is not ordered after time
+synchronization. The history must come through both without an operator.
+
+- A clock that reads ahead for a run or two leaves readings dated in the
+  future. They cost nothing while the clock is wrong: the window is counted
+  in daily values and stale paths by days with a run, so nothing ages out
+  ([Daily values](#daily-values)). The paths are `unknown` with
+  `few_recent_days`, because the days before the jump are more than 14
+  calendar days back, and a log line names the jump. Once the clock is
+  corrected, it reads earlier than the newest day of the history.
+- A clock that reads earlier than what the history holds: one of the two is
+  wrong, and a single run cannot tell which. What happens depends on what
+  is dated after the clock.
+- Only unfinished days, the readings of days that were never closed: they
+  are dropped at once, with one log line, and tracking goes on in the same
+  run. A day that is not over cannot be continued under an earlier date,
+  and it holds one day's readings at most. This is what a run or two under
+  a clock that read ahead leave behind. It is also what a run under a clock
+  that reads a few hours behind, across midnight, costs: the readings of
+  the day so far. The log line says what the clock reads now and blames
+  neither side.
+- Finished days: they are a history, and may well be right. Nothing is
+  recorded under the clock, nothing is dropped, and every path is `unknown`
+  with `clock_behind`. Recording would put today's readings before days
+  that already exist. When the clock is past the history again, tracking
+  goes on as if nothing had happened. An earlier form dropped at once
+  whatever was dated after the clock and spanned fewer than 2 days, as
+  taken under a clock that had read ahead. One run under a clock that read
+  two days behind, on the day after a reference was completed, then cost
+  every path its reference.
+- A clock that stays behind finished days for 2 days is taken to be right
+  after all, and the history ahead of it to have been recorded under a
+  wrong clock. The daily values dated after it are dropped, and a path
+  whose reference reaches past it starts over. One log line says how much
+  went. The day the clock was first seen behind is kept in the history
+  file, so the 2 days do not start over with every restart of the daemon.
+- A clock that steps back onto a day that is already closed adds nothing to
+  that day.
+
+What is dropped is only readings dated after the clock. The reference and
+the daily values from before the wrong dates are kept, so one run under a
+wrong clock does not cost a host the weeks it took to form them.
+
+A software change that is dated after the clock is kept, and dated the day
+of the clock. It was recorded with a run whose readings go, but it is a
+fact about the host, seen no later than now. Dropping it with the readings
+would lose it for good: the stored version is already the new one, so the
+change would never be seen again, and a step after a kernel update whose
+first run came before time synchronization would be reported without the
+update. A reboot is when both happen. The day a verdict began is moved the
+same way.
+
+A host that is powered off for weeks looks like a clock that jumped ahead,
+and is handled the same way: its paths are judged again, against the
+reference and the window from before, once 3 days have been read.
+
+### History file
+
+The history is `DIR/drift.json`, next to the daemon's `DIR/state.json` and
+separate from it. The state file holds a few runs of evidence about one boot
+and one topology, and the daemon discards it whole after a reboot, a topology
+change or `--flap-window` × `--idle-interval` without a run. A history of
+months must survive all three. A build without drift tracking also rewrites
+the state file without fields it does not know, so a rollback would erase a
+history kept inside it. Such a build never touches `drift.json`.
+
+The file has its own schema version, 1. Any change to it, an added field
+included, takes a new version. At start the daemon reads it as follows:
+
+- No file: a new history starts.
+- A newer version than the build knows: the file is left exactly as it is,
+  and every path reports `history_blocked` until the build is upgraded or
+  the file is removed. Rewriting it would lose what the newer build kept, on
+  a downgrade that may be rolled forward again. A file that cannot be read
+  is treated the same way.
+- Anything else the build cannot use (truncated, corrupt, written by
+  something else, a value outside what the tracker writes, such as a
+  bandwidth or latency outside 1 to 10^18): the file is
+  renamed to `drift.json.rejected`, replacing an earlier one, one log line
+  says why, and a new history starts. A damaged file never heals, so leaving
+  tracking off would need an operator on every such host. Keeping one
+  set-aside file means repeated damage cannot fill the directory.
+
+The parser rejects unknown fields and checks every bound the tracker relies
+on, and a fuzz target holds it to that. A file larger than 64 MiB is not
+read. The bounds on a value are those of a reading: at least 1 (bit/s, ns)
+and at most 10^18. A positive value below that, which only a hand edit or a
+damaged file can hold, would make the change against it infinite, and JSON
+cannot carry that number: the report of every idle run would fail to encode.
+The fuzz target also encodes the report section of every history it accepts.
+As a second guard, a drift section that cannot be encoded is left out of the
+report, with a log line, so that the rest of the report is still written.
+
+The history is bounded:
+
+- per path, the probe settings, the reference, at most 30 daily values, at
+  most 16 readings of the current day and the verdict memory: about
+  3.5 kB with the whole numbers hostping reads (bit/s, ns), and below 8 kB
+  whatever the numbers. A path that has a history set aside after a change
+  of probe settings holds two of them. A full history of 2048 such paths,
+  with every software change it can hold, is below 36 MB, inside the 64 MiB
+  the daemon reads;
+- at most 2048 paths. When the history is full, the path the topology has
+  lacked for the most days makes room. A path of the topology is never
+  dropped for one. A topology with more paths than that leaves the rest
+  `not_tracked`;
+- at most 4 software changes per component.
+
+The file is replaced atomically, as the state file is. Within a day it is
+written at most every 30 minutes, since only the readings of the current day
+change. It is written at once when a day rolls over, a verdict changes or a
+software change is seen, and on shutdown. A daemon that is killed loses at
+most 30 minutes of the current day's readings. A temporary file that a
+killed daemon left behind is removed by the next write.
+
+### How drift is reported
+
+A drift finding is not a cause, and `causes` never names one.
+
+- `causes` explains the abnormal paths of one run. A drifted path is within
+  its baseline in that run.
+- `hostping.diagnosis.count` counts causes per run, and the bundled alerts
+  count runs within 30 minutes. A drift verdict is a state that lasts weeks.
+  As a cause it would be counted 288 times a day on an idle host, and never
+  reach two runs in 30 minutes on a host that is idle once a day.
+- A report with no cause still means no intra-host bottleneck was found.
+
+It is reported through:
+
+- the report's `drift` section, on every tracked run: the number of paths
+  that are `stable`, `drifted` and `unknown`, the unknown paths per reason,
+  one finding per drifted signal with its change, its threshold, both
+  levels, their dates, the shape and the temperature evidence, and the
+  software changes since the oldest reference
+  ([metrics.md](metrics.md#drift-section)). A report carries the 32 largest
+  findings and counts the rest in `findings_omitted`, so an update that
+  moves every path does not add a finding per path to every report. Such a
+  section is about 16 kB;
+- `hostping.path.drift.status_code`, `hostping.path.drift.reason_code`,
+  `hostping.path.drift.change_ratio` and
+  `hostping.path.drift.threshold_ratio`, which exist only with
+  `--drift-tracking`;
+- one log line when a signal drifts and one when it stops being drifted;
+- the `HostpingPathDrift` alert, at severity `info`. It counts the last
+  state of each path within 2 hours, so that a daemon restart, after which
+  the gauges are absent until the next idle run, neither resolves it nor
+  fires it a second time.
+
+Reports of other runs carry no `drift` section. Exit codes, existing causes
+and existing alerts are the same with and without the flag.
 
 ## Mutual probe
 

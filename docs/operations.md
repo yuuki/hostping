@@ -121,9 +121,9 @@ The unit runs `hostping` as root. What it uses, and why:
 | `/dev/infiniband/uverbs*` | Every loopback and mutual probe (`ibv_open_device`, QPs, MRs) | Often mode 0666 already; check with `ls -l`. |
 | `RLIMIT_MEMLOCK` | Host-memory MRs (`ibv_reg_mr`) | See below. |
 | `/dev/nvidia*`, `libcuda.so.1` (or `libcudart.so.*`), and `nvidia-peermem` or dma-buf support | GPU loopback (GPUDirect RDMA) | AMD: `libamdhip64.so`. Missing pieces skip the GPU endpoints with a reason; they never stop the daemon. |
-| sysfs: `/sys/class/infiniband`, `/sys/class/net`, `/sys/bus/pci/devices`, `/sys/class/drm`; `/proc/stat` | Discovery, line rate, counters, PCIe link speed and width, AMD GPU busy; CPU load per NUMA node | Read only. |
+| sysfs: `/sys/class/infiniband`, `/sys/class/net`, `/sys/bus/pci/devices`, `/sys/class/drm`; `/proc/stat` | Discovery, line rate, counters, PCIe link speed and width, AMD GPU busy; CPU load per NUMA node. With `--drift-tracking` also the hwmon temperature sensors under each RNIC's and GPU's PCI function, each RNIC's `fw_ver`, and `/proc/sys/kernel/osrelease` | Read only. |
 | PCI config space (`/sys/bus/pci/devices/*/config`) beyond the first 64 bytes | ACS / ATS | Root only; see below. |
-| `nvidia-smi` on `PATH` | GPU utilization, compute mode, GPU PCIe throughput | Each call bounded (2 s; 5 s for `nvidia-smi dmon`). |
+| `nvidia-smi` on `PATH` | GPU utilization, compute mode, GPU PCIe throughput; with `--drift-tracking`, the GPU temperature, once per idle run | Each call bounded (2 s; 5 s for `nvidia-smi dmon`). |
 | `ethtool` on `PATH` | PFC pause duration and drops not exposed in sysfs (RoCE only) | Each call bounded to 2 s, backed off per netdev when it answers nothing. Without it a RoCE RNIC with no sysfs pause counter has no PFC trigger; the start-up log says so. Unprivileged `ethtool -S` is not verified. |
 | `perf_event_open` on the uncore IMC and UPI PMUs | `--uncore-util` only | `CAP_PERFMON` (or `CAP_SYS_ADMIN`) or `kernel.perf_event_paranoid <= 0`. |
 | A TCP port | `--metrics` (default `:9464`) | See [Metrics endpoint](#metrics-endpoint). |
@@ -182,7 +182,8 @@ Enabled: `NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome=read-only`,
 `ProtectControlGroups`, `RestrictRealtime`, `RestrictSUIDSGID`,
 `RestrictNamespaces`, `LockPersonality`. None of them touches `/dev`, `/sys`,
 `/proc` or the network, and hostping itself writes no files other than the
-opt-in `--report-file` and `--state-dir` ones, for which the unit's
+opt-in `--report-file` and `--state-dir` ones (`state.json`, and `drift.json`
+with `--drift-tracking`), for which the unit's
 `LogsDirectory=` and `StateDirectory=` provide directories under `/var`.
 
 Left out, with the reason next to each in the unit: `PrivateDevices` and
@@ -217,7 +218,8 @@ set -a; . /etc/default/hostping; set +a
 
 This parses every flag and runs discovery, including `--mem-channel-capacity`
 link IDs and `--drop-ignore-rnic` names, without probing. It does not read `--baseline-file` or check the
-`--mutual-interval` / `--mutual-transport` combination.
+`--mutual-interval` / `--mutual-transport` combination, or that
+`--drift-tracking` comes with a `--state-dir`, which only the daemon needs.
 
 `hostpingctl diagnose` and the daemon do not coordinate. Running a live
 `diagnose` while the daemon is up puts both runs' probe traffic on the same
@@ -239,6 +241,10 @@ or idle. Where a source has no unknown state, the table says so.
 | GPU utilization | No `nvidia-smi` on `PATH` and no DRM `gpu_busy_percent` | The GPU is unknown, so the host is never idle and no idle runs happen. PFC/drop busy runs still happen. A live `hostpingctl diagnose` refuses to run. |
 | CPU load of a NUMA node | `/proc/stat` unreadable | The host is never idle while it is unread. No idle runs happen, a held idle-mode run is discarded (`idle_unknown`), and a live `hostpingctl diagnose` refuses to run. Logged once when it fails and once when it reads again; that first read only re-baselines. No `hostping.cpu.busy` sample is written, never a 0. The exporter keeps its last measured value. |
 | GPU compute mode | No `nvidia-smi`, AMD GPU, `[N/A]` | The GPU is probed as if `Default`. |
+| Device temperature (`--drift-tracking`) | The RNIC or GPU has no hwmon sensor under its PCI function and, for a GPU, `nvidia-smi` gives none; a reading outside −50 to 200 °C; always for a memory endpoint and under `--sim` | The device has no temperature for that run. A drift finding whose device was not read in the reference days or in the recent days has `temperature.status` `unknown` with the device and the reason, never `steady`. No path or drift verdict depends on it. |
+| Drift state of a path (`--drift-tracking`) | Too little history (`collecting_reference`, `few_recent_days`), the clock behind the history (`clock_behind`), a full history (`not_tracked`), a history file that can be neither used nor replaced (`history_blocked`) | The path is `unknown` with that reason in the report's `drift.unknown_reasons` and in `hostping.path.drift.reason_code`. It is never counted as stable, and neither `hostping.path.drift.change_ratio` nor `hostping.path.drift.threshold_ratio` is written for it. See [Tracking slow drift](#tracking-slow-drift). |
+| Kernel release, RNIC firmware version (`--drift-tracking`) | `/proc/sys/kernel/osrelease` or the verbs device's `fw_ver` unreadable; always under `--sim` | No software change is recorded for it. An unread value is not a change. |
+| hostping build (`--drift-tracking`) | A build with neither a version nor a commit (a plain `go build` outside a checkout) | No hostping change is recorded for it. |
 | GPU loopback (GDR) | No GPU device nodes, CUDA/HIP library, or `nvidia-peermem`/dma-buf | GPU endpoints are skipped with the probe's reason, reported through one log line per change, `skipped_endpoints` and `hostping.endpoint.skipped`. Memory paths still diagnose. |
 | Memory loopback | Device node, MR registration (memlock) or NUMA binding fails | Same skip channels, kind `memory`. |
 | Loopback port address | RoCE: no active-port RoCEv2 GID. InfiniBand (`ports/N/link_layer`): no ACTIVE port, or an ACTIVE port with LID 0 (no subnet manager) | Every endpoint of that RNIC is skipped through the same channels, with reason `no active rocev2 gid`, `infiniband port not active` or `infiniband port has no lid`. The RNIC's fabric is `unknown`. The addressing a probe did use is logged once per RNIC and on change: `hostping: loopback addressing rnic=rnic0 device=… link_layer=InfiniBand mode=ib_lid port=1 lid=…`. The log shows `mode=ib_lid_grh` when the LID-only connect was refused or its WRITEs completed with a remote error, and `mode=rocev2_gid` on RoCE. The mode that worked is remembered per device and port. A WRITE that fails in every mode is skipped as `probe failed: Wc: <ibv_wc_status_str> (<status>)`, e.g. `transport retry counter exceeded (12)`. The same text names RoCE completion errors. Port-level failures on InfiniBand are described after the table. |
@@ -464,6 +470,8 @@ leaves no series of the old state behind.
 | `hostping_path_latency_status_code` | `rnic`, `endpoint` | 1 `normal`, 2 `unknown`, 3 `abnormal` |
 | `hostping_path_latency_reason_code` | `rnic`, `endpoint` | 0 `none` (never classified), 1 `user_baseline`, 2 `siblings`, 3 `busy`, 4 `few_siblings`, 5 `no_path`, 6 `no_reading`, 7 `recheck_cleared`, 8 `locality_shift`, 9 `cpu_busy` |
 | `hostping_link_status_code` | `link` | 1 `normal`, 2 `uncertain`, 3 `abnormal`, 4 `gray` |
+| `hostping_path_drift_status_code` (`--drift-tracking`) | `rnic`, `endpoint` | 1 `stable`, 2 `unknown`, 3 `drifted` |
+| `hostping_path_drift_reason_code` (`--drift-tracking`) | `rnic`, `endpoint` | 0 `none` (the path is stable or drifted), 1 `collecting_reference`, 2 `few_recent_days`, 3 `clock_behind`, 4 `not_tracked`, 5 `history_blocked` |
 
 The names are those of the report JSON (`status`, `uncertain_reason`,
 `latency_status`, `latency_reason` of a path; `status` of a link), whose
@@ -475,8 +483,9 @@ format does not change. The reasons are documented with the classification in
 enum, and a test pins them. A state added later gets the next unused code of
 its gauge. An existing code is never renumbered, and the code of a removed
 state is not reused. Codes are names and do not form a scale. Compare them with
-`==`, never with `<` or `>`, even though the three status gauges happen to
-share 1 for healthy and 3 for abnormal.
+`==`, never with `<` or `>`, even though the status gauges happen to share 1
+for healthy and 3 for the finding (`abnormal`, or `drifted` for the drift
+state).
 
 **Zero.** A status always has a value, so status codes start at 1 and 0 is not
 a status. A query that fills a missing series with 0 (`or vector(0)`, a
@@ -487,7 +496,9 @@ hostping wrote a state its table has no code for. The tests rule that out, so
 it is a bug to report.
 
 `hostping_status_code_info` names every code. It has one series per
-`(metric, code)` (28 in all), always 1 and exported from the first scrape.
+`(metric, code)` (37 in all), always 1 and exported from the first scrape.
+The rows of the two drift gauges are there with and without
+`--drift-tracking`: the table names the codes of the build, not of the host.
 `metric` is the OpenTelemetry instrument name with dots
 (`hostping.path.status_code`), the same on every backend. Rows of a status
 gauge carry a `status` label, and rows of a reason gauge carry `reason`:
@@ -737,7 +748,10 @@ promtool test rules contrib/prometheus/hostping-rules.test.yml
 The rules assume the scrape job is named `hostping`. A diagnosis alerts only
 after it appears in two engine runs within 30 minutes. High-confidence
 hardware faults page, other findings open a ticket, and advisory codes are
-`info`. `rnic_cross_rail_unreachable` at `low` does not alert. The
+`info`. `rnic_cross_rail_unreachable` at `low` does not alert.
+`HostpingPathDrift` (`info`) fires on a host with `--drift-tracking` while a
+path reads worse than its own history; it is built on the drift gauges, not
+on a diagnosis code. The
 [runbook](runbook.md) explains the policy
 ([Paging policy](runbook.md#paging-policy)) and has one section per code and
 alert.
@@ -763,6 +777,8 @@ host. Notation:
 | `hostping_loopback_latency_microseconds`, `hostping_loopback_bandwidth_bit_per_second`, `hostping_path_abnormal` | 3 P | `rnic` × `endpoint` |
 | `hostping_path_status_code`, `hostping_path_uncertain_reason_code`, `hostping_path_latency_status_code`, `hostping_path_latency_reason_code` | 4 P | `rnic` × `endpoint`; the state is the value, not a label |
 | `hostping_path_latency_streak` | P | `rnic` × `endpoint` |
+| `hostping_path_drift_status_code`, `hostping_path_drift_reason_code` | 2 P with `--drift-tracking`, else 0 | `rnic` × `endpoint`; the state is the value |
+| `hostping_path_drift_change_ratio`, `hostping_path_drift_threshold_ratio` | ≤ 6 P with `--drift-tracking`, else 0 | `rnic` × `endpoint` × `signal` (`bandwidth`, `latency_p50`, `latency_p99`); only once the path has been judged |
 | `hostping_verb_duration_microseconds` | 3 P_gpu + 2 P_mem | `verb`: `gpu_alloc` on GPU paths only, `mr_reg`, `qp_setup`; `mem_warmup` on memory paths with `--mem-warmup`; none with `--metrics-verb-durations=false` |
 | `hostping_link_abnormal_count` | L | `link` |
 | `hostping_link_status_code` | L | `link`; the state is the value |
@@ -777,26 +793,30 @@ host. Notation:
 | `hostping_endpoint_info` | E | `endpoint` (the other labels are fixed per endpoint) |
 | `hostping_topology_node_info` | R + E + K | `node` (the other labels are fixed per node) |
 | `hostping_topology_edge_info` | L + S | `edge` (the other labels are fixed per edge) |
-| `hostping_status_code_info` | 28 | `metric` × `code`: fixed by the code tables, whatever the host |
+| `hostping_status_code_info` | 37 | `metric` × `code`: fixed by the code tables, whatever the host |
 | `hostping_engine_idle_gate_skipped_total` | G | `reason`: 3 with `--idle-gate-command`, else 0 |
 | Liveness: `hostping_host_idle`, `hostping_monitor_host_idle`, three `*_timestamp_seconds`, `hostping_engine_run_failed_total` (2 `stage`), `hostping_engine_run_discarded_total` (2 `reason`), `hostping_monitor_poll_errors_total`, `hostping_build_info` | 11 | |
 
 Per host:
 
 ```
-series ≈ 11 P_gpu + 10 P_mem + 3 L + U + 3 M + 5 R + 2 E + K + S + N + 41 + D + T + G
+series ≈ 11 P_gpu + 10 P_mem + 3 L + U + 3 M + 5 R + 2 E + K + S + N + 50 + D + T + G
 ```
 
 U ≤ L is the number of links with a utilization source. The Prometheus client
 adds about 50 Go runtime, process and `target_info` series on top. The
-constant 41 is the 11 liveness series, the 2 `hostping_endpoint_skipped`
-series and the 28 `hostping_status_code_info` series.
+constant 50 is the 11 liveness series, the 2 `hostping_endpoint_skipped`
+series and the 37 `hostping_status_code_info` series.
+
+`--drift-tracking` adds 2 P from the first idle run and 6 P more once the
+paths have been judged, 8 series per path in all (see
+[Tracking slow drift](#tracking-slow-drift)).
 
 The path terms dominate. Each RNIC→endpoint pair costs about 11 series, so a
 host grows with R × E. `--metrics-verb-durations=false` drops
 `hostping_verb_duration_microseconds`, the 3 P_gpu + 2 P_mem of those terms,
-leaving 8 series per path (the Fig.2 sim host below scrapes 499 instead of
-611). The probes still time the verbs, and the report's `verb_ns` and the
+leaving 8 series per path (the Fig.2 sim host below scrapes 508 instead of
+620). The probes still time the verbs, and the report's `verb_ns` and the
 `gpu_mr_registration_slow` diagnosis keep using them. Prometheus adds its own `job` and `instance` labels, and
 the exporter adds the constant `otel_scope_*` labels. None of those multiply.
 The endpoint skip reason (free-form probe text), a path's baseline sub-class
@@ -816,16 +836,19 @@ Worked example: the Fig.2 host of `--sim`.
 - G = 0, because no `--idle-gate-command` is set.
 
 ```
-11 × 32 + 10 × 8 + 3 × 23 + 0 + 3 × 6 + 5 × 4 + 2 × 10 + 10 + 0 + 0 + 41 + D + T
-= 352 + 80 + 69 + 18 + 20 + 20 + 10 + 41 + D + T = 610 + D + T
+11 × 32 + 10 × 8 + 3 × 23 + 0 + 3 × 6 + 5 × 4 + 2 × 10 + 10 + 0 + 0 + 50 + D + T
+= 352 + 80 + 69 + 18 + 20 + 20 + 10 + 50 + D + T = 619 + D + T
 ```
 
-A healthy idle sim run scrapes 611 `hostping_*` series (D = 0, T = 1), 47 of
-them the topology graph (24 nodes, 23 edges) and 40 the latency streaks; 0.1.4
-scraped 571 and 0.1.3 524.
+A healthy idle sim run scrapes 620 `hostping_*` series (D = 0, T = 1), 47 of
+them the topology graph (24 nodes, 23 edges) and 40 the latency streaks;
+0.2.5 scraped 611 (9 fewer `hostping_status_code_info` rows), 0.1.4 571 and
+0.1.3 524.
 0.1.1, with one-hot status gauges at 22 series per path and 4 per link,
 scraped 1285. The rail-optimized `--topology fig2-rails` host has M = 0 and
-scrapes 593. `--topology fig2-snc` (K = 14 with 4 NUMA nodes, S = 4, L = 27)
+scrapes 602. With `--drift-tracking` the Fig.2 host scrapes 700 on its first
+day (2 × 40 more), and has 940 once every path is judged (6 × 40 more; not
+scraped, since that takes 11 days). `--topology fig2-snc` (K = 14 with 4 NUMA nodes, S = 4, L = 27)
 has 30 nodes and 31 edges.
 
 Each further diagnosis code and confidence, and each further trigger/mode
@@ -842,6 +865,8 @@ When series appear and disappear:
   the liveness counters (written as 0).
 - **Absent until first written:**
   - path, link and verb series, until the first run reports them;
+  - the `hostping_path_drift_*` series, until the first confirmed
+    idle-trigger run of a daemon with `--drift-tracking`;
   - `hostping_diagnosis_count_total` per `(code, confidence)`, until the first
     run that emits it;
   - `hostping_engine_run_count_total` per `(trigger, mode)`, until the first
@@ -855,6 +880,9 @@ When series appear and disappear:
   - `hostping_rnic_pause_duration_ratio` and `hostping_rnic_drop_delta` for an
     RNIC with no source (InfiniBand, or no counter found);
   - `hostping_cpu_busy` for a NUMA node whose CPU load was not read;
+  - `hostping_path_drift_change_ratio` and
+    `hostping_path_drift_threshold_ratio` for a path whose drift state is
+    unknown and has never been judged;
   - `hostping_mutual_timeout_ratio` for a pair that reported no probe count;
   - every `hostping_mutual_*` series on a host with no qualifying pair;
   - path and verb series for a skipped endpoint (it is counted in
@@ -941,7 +969,11 @@ series are absent until their first event after the restart. `rate()` handles
 the counter reset.
 
 `--state-dir DIR` is opt-in. The unit's `StateDirectory=hostping` provides
-`/var/lib/hostping` with mode 0700. With it, the daemon keeps four things across
+`/var/lib/hostping` with mode 0700. With `--drift-tracking`, the directory
+also holds the drift history, `DIR/drift.json`, which has its own rules
+([Tracking slow drift](#tracking-slow-drift)): it survives reboots, topology
+changes and downgrades, which the state file below does not. With
+`--state-dir`, the daemon keeps four things across
 a restart in `DIR/state.json` (mode 0600, replaced atomically):
 
 - the per-link consecutive-gray counters behind flapping, with the end of the
@@ -980,7 +1012,8 @@ cannot be read runs without persistence and says so once. One-shot runs
 (`hostpingctl diagnose`, `hostping --once`, `hostpingctl calibrate`) never read
 or write the file.
 
-Nothing survives a reboot. The boot ID changes, and links retrain on boot, so
+Nothing in `state.json` survives a reboot. The boot ID changes, and links
+retrain on boot, so
 streaks from before the reboot say nothing about the links now. A changed
 topology (an RNIC or GPU added, removed or renamed) also starts from zero. The
 held idle-mode report and the mutual probe window are never persisted.
@@ -1006,7 +1039,10 @@ name the build that is now running.
 To roll back, point `current` at the previous directory and restart. Keep the
 previous release directory until the new one has run through at least one idle
 run. The environment file is shared between releases. A rollback past a release
-that added a flag you now use fails at start until you remove the flag.
+that added a flag you now use fails at start until you remove the flag. A
+release without `--drift-tracking` never reads or writes `drift.json`, so the
+history is still there when you roll forward again. The days in between are a
+gap in it.
 
 ## Cost to running workloads
 
@@ -1355,6 +1391,10 @@ bandwidth rechecks, which change only verdicts calibration does not read. A
 latency it writes is drawn from those first readings, slow time windows
 included. A verdict against it, like any `LAT` you set, is not rechecked.
 
+Calibrating again does not reset the drift history of `--drift-tracking`:
+the reference of a path is its own first week, not a baseline. See
+[Starting over](#starting-over).
+
 ### Two levels in one distance
 
 On some platforms the P2P route between certain pairs of root ports costs
@@ -1450,3 +1490,244 @@ Each run's `hostping baseline` line for a table that uses a section says so.
 with the same quartile and sub-class rules as the top level. It warns about a
 section only some files have, since hosts of one hardware class should derive
 the same tables.
+
+## Tracking slow drift
+
+Baselines catch a path that reads 20% low (`--abnormal-th`). They do not
+catch a path that has lost 8% over a quarter because a GPU runs hotter, a
+link retries more or an update cost a few percent. `--drift-tracking` makes
+the daemon compare each path with its own history instead. It is opt-in, and
+its thresholds have not been exercised on RDMA hardware. The design is in
+[Drift against the host's own history](design.md#drift-against-the-hosts-own-history).
+
+```bash
+# /etc/default/hostping
+HOSTPING_OPTS="... --state-dir /var/lib/hostping --drift-tracking"
+```
+
+`--state-dir` is required, and the daemon refuses to start without it: the
+history has to outlive the daemon. One-shot runs ignore the flag.
+
+What to expect:
+
+- **Nothing for the first ten days.** A path is `unknown` with
+  `collecting_reference` until it has been read on 7 idle days, and with
+  `few_recent_days` until 3 more. The first verdict comes with the 11th day.
+  The 7 days need not follow each other. The 3 recent days must lie within
+  the last 14 calendar days, so a host that is idle on fewer than 3 days in
+  14 forms a reference and is never judged.
+- **The reference is the host's own first week.** Enable tracking on a host
+  you believe healthy, as you would calibrate one. A host that is already
+  degraded then is not found by tracking.
+- **A verdict moves once a day at most.** It is formed from daily medians.
+  A path is `drifted` when the median of its last 7 idle days reads
+  `--drift-th` (default 5%) worse than its reference on bandwidth, latency
+  p50 or latency p99. It is `stable` again when that median is back inside
+  half the threshold and at most one of those days still reads worse by the
+  whole threshold.
+- **A path that scatters needs more.** Its threshold is three times its
+  day-to-day scatter when that is more than `--drift-th`. It is computed
+  from the last 30 idle days with every run, and exported per signal
+  (below). Movement between a healthy and a degraded level is not scatter
+  as long as the loss is large against the scatter of the healthy days:
+  about 12 times it to be reported, 9 times to stay reported. A device that
+  is degraded on some days does not raise its own threshold then.
+- **On a noisy path, a loss that comes and goes is found poorly.** When the
+  healthy days scatter by 2% or more, the days of the loss raise the
+  threshold after all. A path that reads 15% low on two days in three is
+  then `drifted` on about half of the days, and at 3% on a fifth of them.
+  The log says `is no longer counted as drifted`, with the threshold the
+  path is now held against, while the path still reads low. A loss that
+  stays is not affected: with the same scatter a step of 8% is reported on
+  every day. Read the exported threshold next to the change ratio to see
+  which case a path is in
+  ([On synthetic series](design.md#on-synthetic-series)).
+- **A healthy path is reported now and then.** Its reference week happened
+  to be good, or its scatter was underestimated for a few days. Such a
+  report ends by itself, usually within a week
+  ([On synthetic series](design.md#on-synthetic-series)): with all three
+  signals scattering by 2% a day, 9 of 2000 paths are reported in a year,
+  for a median of 6 days and at most 18. The log then says `is no longer
+  counted as drifted`, not `recovered`, when the path has not moved.
+- **Existing verdicts do not change.** A drifted path is still `normal` or
+  `uncertain`, `causes` does not name it, and no existing alert fires for it.
+- **Changing a probe flag starts the paths over.** `--small-msg`,
+  `--large-msg` and `--iters` change what every path reads, and
+  `--mem-warmup` what a memory path reads. Readings taken with other values
+  are not compared: the paths start a new history and are `unknown` for ten
+  days. The history they had is kept on 7 days with a run. Changing the
+  flag back within that time takes it up again, so a slip in the
+  environment file or a change that is rolled back costs nothing. The log
+  says each of the three once:
+
+  ```
+  hostping: drift: 32 paths start a new history: their readings were taken with other probe settings (small_msg=1 large_msg=262144 iters=512 -> small_msg=4096 large_msg=262144 iters=512) and are not comparable; the history so far is kept for 7 days with a run, and is taken up again if the settings are changed back
+  hostping: drift: 32 paths take up the history they had before the probe settings were changed: the settings are small_msg=1 large_msg=262144 iters=512 again
+  hostping: drift: dropped the history 32 paths had under their previous probe settings: the new settings have been in use on 7 days with a run
+  ```
+
+  A hostping upgrade does not start anything over. It is recorded as a
+  software change, like a kernel or firmware update, and named with a drift
+  that follows it.
+
+Where it shows:
+
+- The `drift` object of each idle run's report
+  ([metrics.md](metrics.md#drift-section)): counts per state, the unknown
+  paths per reason, a finding per drifted signal, and the software changes
+  since the reference of those findings.
+- `hostping_path_drift_status_code`, `hostping_path_drift_reason_code`,
+  `hostping_path_drift_change_ratio{signal}` and
+  `hostping_path_drift_threshold_ratio{signal}`. The change and its
+  threshold are exported for every judged path, drifted or not, so a
+  dashboard can show a path creeping towards the threshold:
+
+  ```promql
+  # Paths reading worse than their own history, by signal.
+  hostping_path_drift_change_ratio > 0.03
+
+  # How much of its threshold each signal has used up. 1 is where it drifts.
+  hostping_path_drift_change_ratio / hostping_path_drift_threshold_ratio
+
+  # Paths whose threshold is above --drift-th: their idle days scatter.
+  hostping_path_drift_threshold_ratio > 0.05
+
+  # Paths whose drift state is not known, by reason.
+  count_values by (instance) ("code", hostping_path_drift_reason_code != 0)
+    * on (instance, code) group_left (reason)
+      hostping_status_code_info{metric="hostping.path.drift.reason_code"}
+  ```
+
+- The journal, once when a signal drifts and once when it stops being
+  drifted:
+
+  ```
+  hostping: drift: drifted: rnic1->gpu3 bandwidth 183.00 Gb/s against its reference 197.00 Gb/s (-7.1%, threshold 5.0%; reference 2026-08-01..2026-08-07, recent 2026-10-22..2026-10-28, 7 of 7 recent days worse by the threshold), shape gradual, temperature rose rnic1 55->56 C gpu3 61->70 C; 2026-10-14 kernel 6.8.0-45-generic -> 6.8.0-48-generic
+  hostping: drift: rnic1->gpu3 bandwidth recovered: 196.20 Gb/s against its reference 197.00 Gb/s (-0.4%), drifted since 2026-10-19
+  hostping: drift: rnic1->gpu3 bandwidth is no longer counted as drifted, with the threshold now at 20.0% (--drift-th was raised, or the path has shown that it scatters): 183.00 Gb/s against its reference 197.00 Gb/s (-7.1%), drifted since 2026-10-19
+  ```
+
+  `recovered` is only said of a path whose change is back below half the
+  threshold it drifted at. The third line is a path that still reads low and
+  is no longer reported, because its threshold moved.
+
+- The `HostpingPathDrift` alert ([runbook](runbook.md#hostpingpathdrift)).
+
+### The history file
+
+The history is `drift.json` in `--state-dir`, mode 0600, one JSON line. It
+holds about 3.5 kB per path (140 kB on a host with 40 paths):
+the probe settings, the reference, the last 30 daily medians, at most 16
+readings of the current day, and the software versions last seen with the
+last 4 changes of each. A path whose probe settings were changed holds a
+second history for 7 days. It does not grow beyond that. The history of a path
+the topology no longer has is dropped after 90 days on which the daemon ran
+idle without it.
+
+It is written atomically, at most every 30 minutes while only the current
+day's readings change, at once when a day ends, a verdict changes or the
+tracker logs anything else, and on shutdown.
+
+Unlike `state.json`, it is kept across reboots, topology changes and
+downgrades:
+
+| At start | What the daemon does |
+| --- | --- |
+| No file | Starts a new history and says so. |
+| A file from a build with a newer history format | Leaves it untouched and tracks nothing: every path reports `history_blocked`. Upgrade the build, or remove the file to start over. |
+| A file that cannot be read | The same. Fix its permissions. |
+| A damaged or foreign file | Renames it to `drift.json.rejected` (replacing an earlier one), logs why, and starts a new history. A file with a value no probe reads (a bandwidth or latency below 1 or above 10^18) counts as damaged. |
+
+A path is identified by PCI addresses, not by `rnicN`/`gpuN`, so excluding
+or adding a device keeps the other paths' histories. A device moved to
+another slot starts over. Turning sub-NUMA clustering on or off starts the
+memory paths over and keeps the GPU paths.
+
+### Starting over
+
+The reference is never moved on its own, and a changed `--baseline-file`
+does not move it either. Start over when the old reference no longer
+describes the hardware you want to compare with:
+
+- after replacing a device with the same model in the same slot. Tracking
+  cannot tell the new device from the old one, and reports a `step` on the
+  day of the replacement if the new one reads lower;
+- after a repair that made a path faster than its reference;
+- when you accept a new level, for example after an update that costs a few
+  percent on every host.
+
+Stop the daemon first. It reads the file only at start and writes it from
+memory, so a file changed under a running daemon is overwritten.
+
+```bash
+systemctl stop hostping
+rm /var/lib/hostping/drift.json                     # every path
+# or one path: delete its entry from "paths"
+jq -c 'del(.paths["0000:37:00.0->0000:39:00.0/same_switch"])' \
+    /var/lib/hostping/drift.json > /var/lib/hostping/drift.json.new &&
+    install -m 0600 /var/lib/hostping/drift.json.new /var/lib/hostping/drift.json &&
+    rm /var/lib/hostping/drift.json.new
+systemctl start hostping
+```
+
+The path keys are in the file: `jq -r '.paths | keys[]' drift.json`. A path
+that starts over is `unknown` for ten days.
+
+### Clock and gaps
+
+Days are UTC days of the wall clock. A host that is off or busy for weeks
+has no recent days when it returns. Its paths are `unknown` with
+`few_recent_days` until 3 idle days have been read, and are then judged
+against the reference from before. The daily values from before the gap are
+kept. The log names a gap of more than 14 days:
+
+```
+hostping: drift: the clock (2026-12-01) is 40 days past the last run the history saw (2026-10-22): the host was off or busy, or the clock reads ahead; if it does, what is recorded under it is dropped once it is corrected
+```
+
+The unit is not ordered after time synchronization, so the daemon can run
+under a wrong clock after a boot. The history is built to come through that
+without help:
+
+- **The clock read ahead for a run or two** (a boot before time
+  synchronization, with an RTC set to the future). Nothing is lost while it
+  does: the window is the last 30 daily values whatever their dates. When
+  the clock is corrected, the unfinished day those runs left is dropped at
+  once, and the reference and the days from before are as they were:
+
+  ```
+  hostping: drift: dropped the unfinished day of 40 paths, dated 2026-12-01: the clock now reads 2026-10-22, and a day that is not over cannot be kept under an earlier date
+  ```
+
+  The same line appears when one run reads a few hours behind across
+  midnight. That costs the readings of the day so far, and nothing else.
+  The line does not say which clock was wrong, because nothing tells.
+
+- **The clock reads behind finished days of the history** (a reset RTC, or
+  a boot that reads a day or two behind). Nothing is recorded and nothing
+  is dropped, and every path is `unknown` with `clock_behind`, until the
+  clock is past the newest day of the history again:
+
+  ```
+  hostping: drift: the clock (2026-01-01) is behind the newest day of the history (2026-10-22): nothing is recorded until it is past it, and after 2 days behind the days after it are dropped
+  ```
+
+- **The clock stays behind for 2 days.** The daemon then takes the clock to
+  be right and the days after it to have been recorded under a clock that
+  ran ahead for 2 days or more. It drops them and logs how many. A path
+  whose reference was formed in those days starts over. The 2 days are
+  counted from the day the clock was first seen behind, which is kept in the
+  file, so restarts do not start them over.
+
+A kernel, hostping or firmware change that was first seen under the wrong
+clock is not dropped with the readings. It is kept and dated the day the
+clock was corrected, so a drift that follows an update is still reported
+with it when the first run after the reboot came before time
+synchronization.
+
+### Cost
+
+- 8 more series per path ([Series cardinality](#series-cardinality)).
+- One read of a few sysfs files per RNIC and GPU, and one more bounded
+  `nvidia-smi` run when a GPU has no hwmon sensor, per idle run. No probe is
+  added: tracking reads the runs the daemon makes anyway.
