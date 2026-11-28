@@ -67,19 +67,33 @@ func causesNaming(causes []model.RootCause, link string) []string {
 	return codes
 }
 
+// The two things pcie_link_errors says of a link, as the summary of its
+// cause: a rate, which is a condition that stands, or an uncorrectable error,
+// which is an event.
+const (
+	linkErrorsRateSummary          = "PCIe link counts link errors beyond its bit-error budget"
+	linkErrorsUncorrectableSummary = "PCIe link reported an uncorrectable link error"
+)
+
+// UncorrectableLinkCause reports whether c is the pcie_link_errors cause of
+// an uncorrectable link error, as opposed to that of an error rate.
+func UncorrectableLinkCause(c model.RootCause) bool {
+	return c.Code == model.CausePCIeLinkErrors && c.Summary == linkErrorsUncorrectableSummary
+}
+
 // linkErrorsCause is the pcie_link_errors cause of finding f on link l,
 // without the half of its evidence that says what else is known of the
 // link.
 func linkErrorsCause(l model.Link, f model.PCIeLinkFinding) model.RootCause {
 	c := model.RootCause{
 		Code:       model.CausePCIeLinkErrors,
-		Summary:    "PCIe link counts link errors beyond its bit-error budget",
+		Summary:    linkErrorsRateSummary,
 		Links:      []string{l.ID},
 		Confidence: model.ConfidenceMedium,
 		Evidence:   "AER: " + f.Evidence(),
 	}
 	if f.State == model.PCIeLinkUncorrectable {
-		c.Summary = "PCIe link reported an uncorrectable link error"
+		c.Summary = linkErrorsUncorrectableSummary
 	}
 	switch l.Kind {
 	case model.LinkKindPCIeRNIC:

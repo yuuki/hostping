@@ -14,6 +14,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/yuuki/hostping/internal/analyzer"
 	"github.com/yuuki/hostping/internal/config"
 	"github.com/yuuki/hostping/internal/engine"
 	"github.com/yuuki/hostping/internal/model"
@@ -88,8 +89,15 @@ func newPassiveDaemon(t *testing.T, cfg config.Config, fault string, busy ...str
 // one tick of the loop.
 func (pd *passiveDaemon) step() {
 	pd.t.Helper()
-	pd.clk = pd.clk.Add(time.Second)
-	pd.tx += uint64(0.9 * 200e9 / 8)
+	pd.stepFor(time.Second)
+}
+
+// stepFor advances the clock by d of load on the busy RNICs and runs one tick
+// of the loop: a daemon whose --metric-interval is d.
+func (pd *passiveDaemon) stepFor(d time.Duration) {
+	pd.t.Helper()
+	pd.clk = pd.clk.Add(d)
+	pd.tx += uint64(0.9 * 200e9 / 8 * d.Seconds())
 	for _, id := range pd.busy {
 		pd.counters[id] = model.RNICCounters{TxBytes: pd.tx}
 	}
@@ -660,7 +668,8 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 	// An engine run that names it counts as one of the two.
 	t2 := t1.Add(time.Hour)
 	sample(down)
-	p.emitted(t2, model.Report{Trigger: model.TriggerIdle, Causes: []model.RootCause{{Code: model.CausePCIeLinkErrors, Links: []string{"pcie.rnic2"}}}})
+	p.emitted(t2, model.Report{Trigger: model.TriggerIdle, Causes: []model.RootCause{
+		{Code: model.CausePCIeLinkErrors, Summary: "PCIe link reported an uncorrectable link error", Links: []string{"pcie.rnic2"}}}})
 	sample()
 	rep, ok = p.due(t2.Add(every), false)
 	if !ok || !strings.HasSuffix(rep.Causes[0].Evidence, owedEvidence) {
@@ -671,6 +680,20 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 		t.Fatal("a report after the run and the passive report had named the error")
 	}
 
+	// A run that names the link's error rate does not name the error: the
+	// two are causes of their own.
+	t2b := t2.Add(30 * time.Minute)
+	sample(down)
+	p.emitted(t2b, model.Report{Trigger: model.TriggerIdle, Causes: []model.RootCause{
+		{Code: model.CausePCIeLinkErrors, Summary: "PCIe link counts link errors beyond its bit-error budget", Links: []string{"pcie.rnic2"}}}})
+	if rep, ok = p.due(t2b, false); !ok || len(rep.Causes) != 1 || !analyzer.UncorrectableLinkCause(rep.Causes[0]) {
+		t.Fatalf("report %+v (due %v), want the uncorrectable error at once although a run just named the link's rate", rep.Causes, ok)
+	}
+	p.emitted(t2b, rep)
+	sample()
+	rep, _ = p.due(t2b.Add(every), false)
+	p.emitted(t2b.Add(every), rep)
+
 	// A rate that ended is a condition that is over: not repeated.
 	t3 := t2.Add(time.Hour)
 	sample(model.PCIeLinkFinding{Link: "pcie.rnic2", State: model.PCIeLinkSustained, WindowSeconds: 60})
@@ -680,8 +703,72 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 	if _, ok := p.due(t3.Add(100*every), false); ok {
 		t.Fatal("a sustained finding that ended is reported again")
 	}
-	if len(p.owed) != 0 || len(p.events) != 0 {
-		t.Fatalf("state left behind: owed %v events %v", p.owed, p.events)
+	if len(p.owed) != 0 || len(p.events) != 0 || len(p.counted) != 0 {
+		t.Fatalf("state left behind: owed %v events %v counted %v", p.owed, p.events, p.counted)
+	}
+}
+
+// An uncorrectable error on a link whose error rate already stands is a new
+// event, not more of the same cause: it is reported at once, although a
+// report named the link's rate a minute ago, and a second time like every
+// uncorrectable error, then next to the rate, which stands again. The second
+// report reads as the window that counted the error did.
+func TestPassiveWatchReportsAnUncorrectableErrorOnALinkWithAStandingCause(t *testing.T) {
+	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
+	every := passiveConfig().IdleInterval
+	rate := model.PCIeLinkFinding{Link: "pcie.rnic2", State: model.PCIeLinkSustained, ErrorsPerMinute: 100, BudgetPerMinute: 15.36, WindowSeconds: 60,
+		RecentWindows: 9, OverBudgetWindows: 9, OverBudgetRuns: 1, OverBudgetLongestRun: 9, RecentErrorsPerMinute: 100, RecentBudgetPerMinute: 16}
+	down := rate
+	down.State = model.PCIeLinkUncorrectable
+	down.Ends = []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": 1}}}
+	later := rate
+	later.State = model.PCIeLinkUncorrectable // the windows after: the error still stands, the row is not in the last window
+	sample := func(fs ...model.PCIeLinkFinding) { p.observe(&model.PCIePassive{Sampled: true, Findings: fs}) }
+	t0 := time.Unix(1_700_000_000, 0)
+
+	sample(rate)
+	rep, ok := p.due(t0, false)
+	if !ok || len(rep.Causes) != 1 || analyzer.UncorrectableLinkCause(rep.Causes[0]) {
+		t.Fatalf("report %+v (due %v), want the rate", rep.Causes, ok)
+	}
+	p.emitted(t0, rep)
+
+	// A minute later the port counts a Surprise Down.
+	sample(down)
+	rep, ok = p.due(t0.Add(time.Minute), false)
+	if !ok || len(rep.Causes) != 1 || !analyzer.UncorrectableLinkCause(rep.Causes[0]) || !strings.Contains(rep.Causes[0].Evidence, "0000:38:00.0 (port): uncorrectable SDES=1") {
+		t.Fatalf("report %+v (due %v) a minute after the rate was reported, want the uncorrectable error at once", rep.Causes, ok)
+	}
+	shown := rep.Causes[0].Evidence
+	p.emitted(t0.Add(time.Minute), rep)
+	sample(later)
+	if _, ok := p.due(t0.Add(2*time.Minute), false); ok {
+		t.Fatal("a third report within two minutes")
+	}
+
+	// Three windows later the link is sustained again. The rate is due one
+	// idle interval after its report, and that report also names the error
+	// a second time, as it was counted.
+	sample(rate)
+	if _, ok := p.due(t0.Add(every-time.Second), false); ok {
+		t.Fatal("a report before the rate is due again")
+	}
+	rep, ok = p.due(t0.Add(every), false)
+	if !ok || len(rep.Causes) != 2 {
+		t.Fatalf("report %+v (due %v), want the rate and the error", rep.Causes, ok)
+	}
+	if analyzer.UncorrectableLinkCause(rep.Causes[0]) || !analyzer.UncorrectableLinkCause(rep.Causes[1]) || rep.Causes[1].Evidence != shown+owedEvidence {
+		t.Fatalf("causes %+v, want the standing rate, then the error as counted with %q", rep.Causes, owedEvidence)
+	}
+	p.emitted(t0.Add(every), rep)
+
+	// From then on the rate alone.
+	rep, ok = p.due(t0.Add(2*every), false)
+	if !ok || len(rep.Causes) != 1 || analyzer.UncorrectableLinkCause(rep.Causes[0]) {
+		t.Fatalf("report %+v (due %v), want the rate alone", rep.Causes, ok)
+	}
+	if len(p.owed) != 0 || len(p.events) != 0 || len(p.counted) != 0 {
+		t.Fatalf("state left behind: owed %v events %v counted %v", p.owed, p.events, p.counted)
 	}
 }
 

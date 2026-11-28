@@ -40,14 +40,17 @@ import (
 // --idle-interval, and a passive report is only written when no engine run
 // did it.
 //
-// An uncorrectable link error is an event, not a condition: its finding
-// stands for a few windows and may be gone before the cause is due again,
-// and one report alone raises no alert that wants a code in two. Such a
-// cause is therefore kept after its finding ended until passiveEventReports
-// reports have named it, and is named in the next passive report that is
-// due. A link that trained below its capability, or whose error rate ended,
-// is not repeated once the passive reading no longer shows it: that would
-// state a condition that is over.
+// An uncorrectable link error is an event, not a condition, and is treated
+// as one in two ways. It is a cause of its own, apart from the error rate of
+// the same link (passiveKey), so it is reported at once also on a link whose
+// rate was reported a minute ago. And its finding stands for a few windows
+// only and may be gone before the cause is due again, while one report alone
+// raises no alert that wants a code in two: the cause is therefore kept
+// after its finding ended until passiveEventReports reports have named it,
+// and is named in the next passive report that is due. A link that trained
+// below its capability, or whose error rate ended, is not repeated once the
+// passive reading no longer shows it: that would state a condition that is
+// over.
 type passiveWatch struct {
 	g     topology.Graph
 	every time.Duration
@@ -59,12 +62,14 @@ type passiveWatch struct {
 	causes []model.RootCause
 	// owed is the causes of an uncorrectable link error whose finding ended
 	// before passiveEventReports reports had named them, by passiveKey, as
-	// they stood last.
+	// they read in the window that counted the error.
 	owed map[string]model.RootCause
-	// events counts, for each cause in causes or owed that stands or stood
-	// on an uncorrectable link error, by passiveKey, the reports that have
-	// named it since it appeared.
-	events map[string]int
+	// events counts, for each cause of an uncorrectable link error in causes
+	// or owed, by passiveKey, the reports that have named it since it
+	// appeared; counted is that cause as it read in the last window that
+	// counted such an error, with the end and the row in its evidence.
+	events  map[string]int
+	counted map[string]model.RootCause
 	// named is when a report last named each passive cause, by passiveKey.
 	// Like owed and events it holds at most one entry per PCIe link and
 	// code.
@@ -79,7 +84,7 @@ func newPassiveWatch(cfg config.Config, g topology.Graph, logf func(string, ...a
 	// --idle-interval of 0 must not turn a standing cause into a report per
 	// poll.
 	return &passiveWatch{g: g, every: max(cfg.IdleInterval, passiveMinPace), logf: logf,
-		owed: map[string]model.RootCause{}, events: map[string]int{}, named: map[string]time.Time{}}
+		owed: map[string]model.RootCause{}, events: map[string]int{}, counted: map[string]model.RootCause{}, named: map[string]time.Time{}}
 }
 
 // passiveMinPace is the shortest time between two reports of one standing
@@ -93,13 +98,21 @@ const passiveEventReports = 2
 
 // owedEvidence ends the evidence of a cause that is named after its finding
 // ended.
-const owedEvidence = "; no uncorrectable link error was counted since and the finding has ended: it is repeated because every uncorrectable link error is named by two reports"
+const owedEvidence = "; that is the window the error was counted in: none was counted since and that finding has ended. It is repeated because every uncorrectable link error is named by two reports"
 
-// passiveKey is the identity of a passive cause: its code and the link it
-// names. The confidence and the endpoints of a cause differ between a passive
-// report and an engine run's, which may have measured a symptom.
+// passiveKey is the identity of a passive cause: its code, the link it names
+// and, for pcie_link_errors, whether it is an uncorrectable error or a rate.
+// The two are told apart because one is an event and the other a condition:
+// under one key, an uncorrectable error on a link whose rate already stands
+// would count as named by the reports of that rate and never be reported
+// itself. The confidence and the endpoints of a cause differ between a
+// passive report and an engine run's, which may have measured a symptom.
 func passiveKey(c model.RootCause) string {
-	return c.Code + "\x00" + strings.Join(c.Links, ",")
+	k := c.Code + "\x00" + strings.Join(c.Links, ",")
+	if analyzer.UncorrectableLinkCause(c) {
+		k += "\x00uncorrectable"
+	}
+	return k
 }
 
 // observe takes the passive reading of one poll. The causes only change on
@@ -114,9 +127,15 @@ func (p *passiveWatch) observe(pcie *model.PCIePassive) {
 	}
 	before := p.causes
 	p.causes = analyzer.PassiveCauses(p.g, *pcie)
-	uncorrectable := map[string]bool{}
+	// The links whose finding counted an uncorrectable error in the window
+	// of this sample: their evidence names the end and the row.
+	counted := map[string]bool{}
 	for _, f := range pcie.Findings {
-		uncorrectable[f.Link] = f.State == model.PCIeLinkUncorrectable
+		for _, e := range f.Ends {
+			if len(e.Uncorrectable) > 0 {
+				counted[f.Link] = true
+			}
+		}
 	}
 	stands := map[string]bool{}
 	for _, c := range p.causes {
@@ -125,8 +144,14 @@ func (p *passiveWatch) observe(pcie *model.PCIePassive) {
 		// A cause that stands again is no longer owed: the reports it had
 		// still count.
 		delete(p.owed, k)
-		if _, known := p.events[k]; !known && c.Code == model.CausePCIeLinkErrors && len(c.Links) == 1 && uncorrectable[c.Links[0]] {
+		if !analyzer.UncorrectableLinkCause(c) {
+			continue
+		}
+		if _, known := p.events[k]; !known {
 			p.events[k] = 0
+		}
+		if _, kept := p.counted[k]; !kept || (len(c.Links) == 1 && counted[c.Links[0]]) {
+			p.counted[k] = c
 		}
 	}
 	for _, c := range before {
@@ -136,12 +161,14 @@ func (p *passiveWatch) observe(pcie *model.PCIePassive) {
 		}
 		link := strings.Join(c.Links, ",")
 		if n, event := p.events[k]; event && n < passiveEventReports {
+			c = p.counted[k]
 			c.Evidence += owedEvidence
 			p.owed[k] = c
 			p.logf("hostping: pcie: %s: the finding ended after %d of the %d reports that name every uncorrectable link error; the cause stays in the passive reports until the rest are written", link, n, passiveEventReports)
 			continue
 		}
 		delete(p.events, k)
+		delete(p.counted, k)
 		if c.Code != model.CausePCIeLinkErrors {
 			// The monitor logs the end of a link-error finding itself.
 			p.logf("hostping: pcie: %s: no longer reads as trained below its capability; the passive %s finding ends", link, c.Code)
@@ -250,6 +277,7 @@ func (p *passiveWatch) emitted(now time.Time, rep model.Report) {
 		if _, owed := p.owed[k]; owed && n+1 >= passiveEventReports {
 			delete(p.owed, k)
 			delete(p.events, k)
+			delete(p.counted, k)
 		}
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
+	"math/rand"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/yuuki/hostping/internal/analyzer"
 	"github.com/yuuki/hostping/internal/config"
 	"github.com/yuuki/hostping/internal/engine"
 	"github.com/yuuki/hostping/internal/model"
@@ -145,6 +148,37 @@ func (ld *linkDaemon) run(d time.Duration) []timedReport {
 type timedReport struct {
 	model.Report
 	at time.Time
+}
+
+// minutes steps the loop through n minutes, one tick a minute, the port
+// counting errors(i) Bad TLPs in minute i, and returns the reports written
+// meanwhile. It is for tests that take hours of a daemon whose passive
+// reading and poll come once a minute.
+func (ld *linkDaemon) minutes(n int, errors func(i int) uint64) []timedReport {
+	ld.t.Helper()
+	var out []timedReport
+	for i := 0; i < n; i++ {
+		ld.port.Correctable[pci.AERBadTLP] += errors(i)
+		ld.stepFor(time.Minute)
+		for _, rep := range ld.reports() {
+			out = append(out, timedReport{Report: rep, at: ld.clk})
+		}
+	}
+	return out
+}
+
+// poissonDraw draws a Poisson count of mean lambda (Knuth's method): what a
+// link that errs at random at a steady rate counts in a minute.
+func poissonDraw(rng *rand.Rand, lambda float64) uint64 {
+	limit := math.Exp(-lambda)
+	k, p := uint64(0), 1.0
+	for {
+		p *= rng.Float64()
+		if p <= limit {
+			return k
+		}
+		k++
+	}
 }
 
 // logged returns the log lines that contain sub.
@@ -326,5 +360,115 @@ func TestDaemonHoldsThePassiveReportBehindAnIdleReport(t *testing.T) {
 	c, ok := causeOf(got[0].Report, model.CausePCIeLinkErrors)
 	if got[0].Trigger != model.TriggerIdle || !ok || !strings.HasSuffix(c.Evidence, "the same run names no other cause at the link (counters only)") {
 		t.Fatalf("report %+v, want the idle report with the uncorrectable link error it was handed", got[0].Report)
+	}
+}
+
+// A link whose errors arrive at random at 14 a minute, 91 % of the 15.36 a
+// Gen4 x16 link is allowed, is over its budget in every fourth minute by
+// chance alone. For a day on a loaded host it gets no report, no finding and
+// no log line; its errors are counted all the same. The same link at 25 a
+// minute is reported within minutes and then once per --idle-interval.
+func TestDaemonReportsNothingForALinkWithinItsBudget(t *testing.T) {
+	cfg := passiveConfig()
+	cfg.PCIeInterval = time.Minute
+	ld := newLinkDaemon(t, cfg, true)
+	ld.minutes(1, func(int) uint64 { return 0 })
+	rng := rand.New(rand.NewSource(14))
+	var total, over uint64
+	got := ld.minutes(24*60, func(int) uint64 {
+		n := poissonDraw(rng, 14)
+		total += n
+		if n > 16 {
+			over++
+		}
+		return n
+	})
+	if rate := float64(total) / (24 * 60); rate < 13.8 || rate > 14.2 || over < 300 {
+		t.Fatalf("the day held %.2f errors a minute and %d minutes over the budget; want about 14 and a few hundred", rate, over)
+	}
+	if len(got) != 0 {
+		t.Fatalf("%d reports in a day for a link at 14 errors a minute, within its budget of 15.36; the first: %+v", len(got), got[0].Report)
+	}
+	if lines := ld.logged("pcie:"); len(lines) != 0 {
+		t.Fatalf("logged %q for a link within its budget", lines)
+	}
+	ms := ld.metrics()
+	if n, _ := ms.sum("hostping.pcie.link.errors", "link", "pcie.rnic0", "severity", telemetry.PCIeCorrectable); n != int64(total) {
+		t.Fatalf("hostping.pcie.link.errors{pcie.rnic0} = %d, want the %d errors of the day", n, total)
+	}
+	if n, ok := ms.sum("hostping.diagnosis.count", "code", model.CausePCIeLinkErrors); ok {
+		t.Fatalf("hostping.diagnosis.count{pcie_link_errors} = %d for a link within its budget", n)
+	}
+
+	// The rate rises to 25 a minute, 1.6 times the budget.
+	got = ld.minutes(2*60, func(int) uint64 { return poissonDraw(rng, 25) })
+	if len(got) < 20 {
+		t.Fatalf("%d reports in two hours at 25 errors a minute, want one per --idle-interval", len(got))
+	}
+	for i, rep := range got {
+		c, ok := causeOf(rep.Report, model.CausePCIeLinkErrors)
+		if rep.Trigger != model.TriggerPassive || !ok || len(rep.PCIeLinks) != 1 || rep.PCIeLinks[0].State != model.PCIeLinkSustained {
+			t.Fatalf("report %d: %+v, want a passive report of a sustained finding", i, rep.Report)
+		}
+		// The evidence never contradicts the verdict: the rate across the
+		// windows is above what the budget allows them.
+		if f := rep.PCIeLinks[0]; f.RecentErrorsPerMinute <= f.RecentBudgetPerMinute || !strings.Contains(c.Evidence, "against the 16/min the budget allows them") {
+			t.Fatalf("report %d: finding %+v with evidence %q", i, f, c.Evidence)
+		}
+	}
+}
+
+// An uncorrectable error on a link whose error rate is already a standing
+// cause is a new event. It is reported at once, although the rate was
+// reported a moment ago, and it is named a second time like every
+// uncorrectable link error: next to the rate, once that stands again.
+func TestDaemonReportsAnUncorrectableErrorOnALinkWithAStandingCause(t *testing.T) {
+	cfg := passiveConfig()
+	cfg.PCIeInterval = time.Minute
+	ld := newLinkDaemon(t, cfg, true)
+	ld.minutes(1, func(int) uint64 { return 0 })
+	heavy := func(int) uint64 { return 100 }
+	// The rate is reported from the third minute on, once per five minutes.
+	before := ld.minutes(9, heavy)
+	if len(before) != 2 || analyzer.UncorrectableLinkCause(before[1].Causes[0]) {
+		t.Fatalf("reports %+v in the first nine minutes, want the rate twice", before)
+	}
+	last := before[1].at
+
+	// In the second minute after that report the port counts a Surprise
+	// Down.
+	ld.port.Uncorrectable[pci.AERSDES]++
+	got := ld.minutes(16, heavy)
+	var sdes []timedReport
+	for _, rep := range got {
+		for _, c := range rep.Causes {
+			if strings.Contains(c.Evidence, "uncorrectable SDES=1") {
+				sdes = append(sdes, rep)
+			}
+		}
+	}
+	if len(sdes) != 2 {
+		t.Fatalf("%d reports name the Surprise Down, want 2; all: %+v", len(sdes), got)
+	}
+	first, second := sdes[0], sdes[1]
+	if first.at.Sub(last) != 2*time.Minute || len(first.Causes) != 1 || !analyzer.UncorrectableLinkCause(first.Causes[0]) ||
+		len(first.PCIeLinks) != 1 || first.PCIeLinks[0].State != model.PCIeLinkUncorrectable {
+		t.Fatalf("first report of the Surprise Down %v after the last report of the rate: %+v; want it with the window that counted it, alone", first.at.Sub(last), first.Report)
+	}
+	// The rate was due five minutes after its last report. By then the
+	// link is sustained again, and the error is named next to it.
+	if second.at.Sub(last) != cfg.IdleInterval || len(second.Causes) != 2 || analyzer.UncorrectableLinkCause(second.Causes[0]) ||
+		!analyzer.UncorrectableLinkCause(second.Causes[1]) || !strings.HasSuffix(second.Causes[1].Evidence, owedEvidence) ||
+		len(second.PCIeLinks) != 1 || second.PCIeLinks[0].State != model.PCIeLinkSustained {
+		t.Fatalf("second report of the Surprise Down %v after the last report of the rate: %+v; want it with the rate, which stands again", second.at.Sub(last), second.Report)
+	}
+	// Every report after that names the rate alone.
+	for _, rep := range got {
+		if rep.at.After(second.at) && (len(rep.Causes) != 1 || analyzer.UncorrectableLinkCause(rep.Causes[0])) {
+			t.Fatalf("report after the second naming: %+v, want the rate alone", rep.Report)
+		}
+	}
+	if n, _ := ld.metrics().sum("hostping.pcie.link.errors", "link", "pcie.rnic0", "severity", telemetry.PCIeUncorrectable); n != 1 {
+		t.Fatalf("hostping.pcie.link.errors{pcie.rnic0,uncorrectable} = %d, want 1", n)
 	}
 }
