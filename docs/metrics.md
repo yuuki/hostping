@@ -143,7 +143,7 @@ cannot be bound fails the start.
 both `/metrics` and OTLP. It is 3 of the 10 series of a GPU path and 2 of the 9
 of a memory path, so it is the largest per-path share on a host with many
 RNICs (see [Series cardinality](operations.md#series-cardinality)). The probes
-still time the verbs: the report's `verb_ns` and the `gpu_slow_mr_reg`
+still time the verbs: the report's `verb_ns` and the `gpu_mr_registration_slow`
 diagnosis are unaffected.
 
 OTLP is enabled by `--otlp` or `OTEL_EXPORTER_OTLP_ENDPOINT`. The transport

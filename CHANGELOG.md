@@ -8,6 +8,13 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Fixed
+
+- The help of `--metrics-verb-durations`, `docs/metrics.md`,
+  `docs/operations.md` and an earlier entry of this file named the slow
+  memory registration diagnosis `gpu_slow_mr_reg`. Its cause code is
+  `gpu_mr_registration_slow`, as before; only the texts change.
+
 ## [0.2.5] - 2026-11-11
 
 ### Changed
@@ -253,7 +260,7 @@ becomes the notes of its GitHub Release (see
   3 of the 10 series of a GPU path and 2 of the 9 of a memory path, the
   largest per-path share on a host with many RNICs. A Fig.2 sim host drops
   from 524 to 412 `hostping_*` series. The probes still time the verbs; the
-  report's `verb_ns` and the `gpu_slow_mr_reg` diagnosis are unaffected.
+  report's `verb_ns` and the `gpu_mr_registration_slow` diagnosis are unaffected.
 
 ## [0.1.2] - 2026-10-13
 

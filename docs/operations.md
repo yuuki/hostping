@@ -797,7 +797,7 @@ host grows with R × E. `--metrics-verb-durations=false` drops
 `hostping_verb_duration_microseconds`, the 3 P_gpu + 2 P_mem of those terms,
 leaving 8 series per path (the Fig.2 sim host below scrapes 499 instead of
 611). The probes still time the verbs, and the report's `verb_ns` and the
-`gpu_slow_mr_reg` diagnosis keep using them. Prometheus adds its own `job` and `instance` labels, and
+`gpu_mr_registration_slow` diagnosis keep using them. Prometheus adds its own `job` and `instance` labels, and
 the exporter adds the constant `otel_scope_*` labels. None of those multiply.
 The endpoint skip reason (free-form probe text), a path's baseline sub-class
 and a cause's subjects (which GPU, which link) are not labels.

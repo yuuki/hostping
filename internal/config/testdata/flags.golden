@@ -21,7 +21,7 @@ mem-channel-capacity |  | memory bandwidth of each mem.N link (all channels of o
 mem-warmup | 0s | before each host-memory loopback probe, write the probe's NUMA-bound buffers from the CPU for this long so the memory subsystem is awake when measuring (0 = off, at most 1s; GPU endpoints unaffected)
 metric-interval | 1s | RNIC counter poll interval
 metrics | :9464 | Prometheus /metrics listen address (empty to disable; one-shot runs listen only when this flag is given)
-metrics-verb-durations | true | export hostping.verb.duration (2-3 series per RNIC→endpoint path); false drops the series from /metrics and OTLP, while reports and the gpu_slow_mr_reg diagnosis keep the timings
+metrics-verb-durations | true | export hostping.verb.duration (2-3 series per RNIC→endpoint path); false drops the series from /metrics and OTLP, while reports and the gpu_mr_registration_slow diagnosis keep the timings
 metrics-web-config |  | Prometheus exporter-toolkit web config file enabling TLS and/or basic auth on the --metrics listener (empty: plain HTTP)
 mutual-infiniband | false | include InfiniBand-link-layer RNICs in the mutual probe, paired by subnet prefix (off by default: separate fabrics sharing the default prefix fe80::/64 would pair and time out)
 mutual-interval | 0s | daemon: every RNIC probes one random peer this often (opt-in, 0 = off: pairs are probed in a burst per engine run; ToN'24 recommends 100ms)
