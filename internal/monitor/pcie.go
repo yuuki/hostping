@@ -152,10 +152,10 @@ type pcieLinkTrack struct {
 	recent []pcieWindowCount
 	// hot is set once the errors of recent exceed what the budget allows
 	// them by more than chance explains (pcieWindowSummary.beyondChance),
-	// and sustained once they also came often enough to be no burst or two
-	// (repeated). Both stay set until the errors of recent are within what
-	// the budget allows them: a link is not accused, and not cleared, on
-	// the noise of a count near its budget.
+	// and sustained once they are also more than a burst or two (repeated
+	// and beyondTwoBursts). Both stay set until the errors of recent are
+	// within what the budget allows them: a link is not accused, and not
+	// cleared, on the noise of a count near its budget.
 	hot, sustained bool
 	// uncorrectable counts down the measured windows an uncorrectable link
 	// error still stands for.
@@ -177,8 +177,17 @@ type pcieWindowCount struct {
 	errors  uint64
 	allowed float64
 	minutes float64
-	over    bool
 }
+
+// over reports whether the window counted more than the budget, rounded up,
+// allows it. A link that runs near its budget is over it in many windows by
+// chance alone.
+func (c pcieWindowCount) over() bool { return float64(c.errors) > c.allowed }
+
+// far reports whether the window alone counted more errors than a link
+// running at its budget counts by chance: the mark of a burst, as opposed to
+// one of the windows such a link is a little over its budget in.
+func (c pcieWindowCount) far() bool { return beyondChance(float64(c.errors), c.allowed) }
 
 // pcieEndTrack is one function's counters across samples.
 type pcieEndTrack struct {
@@ -399,7 +408,7 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 	} else {
 		t.unjudged = ""
 		allowed := math.Ceil(budget)
-		t.recent = append(t.recent, pcieWindowCount{errors: worst, allowed: allowed * elapsed / 60, minutes: elapsed / 60, over: rate > allowed})
+		t.recent = append(t.recent, pcieWindowCount{errors: worst, allowed: allowed * elapsed / 60, minutes: elapsed / 60})
 		if len(t.recent) > model.PCIeRecentWindows {
 			t.recent = t.recent[len(t.recent)-model.PCIeRecentWindows:]
 		}
@@ -416,7 +425,7 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 		}
 	case sum.beyondChance():
 		t.hot = true
-		if sum.repeated() {
+		if sum.repeated() && sum.beyondTwoBursts() {
 			t.sustained = true
 		}
 	}
@@ -457,61 +466,102 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 		return
 	}
 	// A suspect names no cause, so the log is all an operator sees of a
-	// link that stays one: bursts too far apart for a verdict, or a rate
-	// that hovers at the budget. It is logged again when it goes over the
-	// budget once more, at most once per the windows it looks back over.
+	// link that stays one: bursts too far apart for a verdict. It is logged
+	// again when another burst comes, at most once per the windows it looks
+	// back over.
 	t.sinceLog++
-	if state == model.PCIeLinkSuspect && t.sinceLog >= model.PCIeRecentWindows && len(t.recent) > 0 && t.recent[len(t.recent)-1].over {
+	if state == model.PCIeLinkSuspect && t.sinceLog >= model.PCIeRecentWindows && len(t.recent) > 0 && t.recent[len(t.recent)-1].far() {
 		w.logf("hostping: pcie: %s: %s (%s): still a hint, no verdict", s.Link, state, t.finding.Evidence())
 		t.sinceLog = 0
 	}
 }
 
+// pcieExcessSigmas is how far a count of link errors must exceed what the
+// budget allows before it is taken for more than chance, in standard
+// deviations of that allowance. Bit errors arrive at random, so a link that
+// runs at its budget counts a Poisson number around the allowance, with the
+// square root of the allowance as its standard deviation, and is over it in
+// about half of all stretches. At three standard deviations a link at or
+// below its budget is over the mark about once in a thousand independent
+// looks, however short the stretch looked at: a few windows need a much
+// larger relative excess than thirty.
+const pcieExcessSigmas = 3
+
+// beyondChance reports whether errors is more than a link running at its
+// budget, which allows allowed, would count by chance.
+func beyondChance(errors, allowed float64) bool {
+	return allowed > 0 && errors > allowed+pcieExcessSigmas*math.Sqrt(allowed)
+}
+
+// pcieBurstWindows is the most windows in a row one burst of errors is far
+// over the budget in: a burst is shorter than a window, so it falls into one
+// or across the boundary of two.
+const pcieBurstWindows = 2
+
 // pcieWindowSummary is what the judged windows a link is looked back over
 // amount to.
 type pcieWindowSummary struct {
-	// over is how many of them were over the budget; runs how many separate
-	// times that was, windows in a row counting as one; longest the most
-	// windows in a row.
+	// over is how many of them were over the budget (pcieWindowCount.over);
+	// runs how many separate times that was, windows in a row counting as
+	// one; longest the most windows in a row.
 	over, runs, longest int
 	// errors is what the worse end counted across them, allowed what the
 	// budget allowed them, and minutes how long they were.
 	errors  uint64
 	allowed float64
 	minutes float64
+	// restErrors and restAllowed are errors and allowed without the two
+	// worst bursts: the two runs of at most pcieBurstWindows windows far
+	// over the budget (pcieWindowCount.far) that counted the most.
+	restErrors  uint64
+	restAllowed float64
 }
 
 func summarizeWindows(recent []pcieWindowCount) pcieWindowSummary {
 	var sum pcieWindowSummary
-	run := 0
+	// worst holds the two bursts that counted the most, the larger first;
+	// burst is the run of far windows being read, of length windows.
+	var worst [2]pcieWindowCount
+	var burst pcieWindowCount
+	length, run := 0, 0
+	endBurst := func() {
+		if length > 0 && length <= pcieBurstWindows {
+			switch {
+			case burst.errors > worst[0].errors:
+				worst[0], worst[1] = burst, worst[0]
+			case burst.errors > worst[1].errors:
+				worst[1] = burst
+			}
+		}
+		burst, length = pcieWindowCount{}, 0
+	}
 	for _, c := range recent {
 		sum.errors += c.errors
 		sum.allowed += c.allowed
 		sum.minutes += c.minutes
-		if !c.over {
+		if c.over() {
+			if run == 0 {
+				sum.runs++
+			}
+			run++
+			sum.over++
+			sum.longest = max(sum.longest, run)
+		} else {
 			run = 0
-			continue
 		}
-		if run == 0 {
-			sum.runs++
+		if c.far() {
+			length++
+			burst.errors += c.errors
+			burst.allowed += c.allowed
+		} else {
+			endBurst()
 		}
-		run++
-		sum.over++
-		sum.longest = max(sum.longest, run)
 	}
+	endBurst()
+	sum.restErrors = sum.errors - worst[0].errors - worst[1].errors
+	sum.restAllowed = sum.allowed - worst[0].allowed - worst[1].allowed
 	return sum
 }
-
-// pcieExcessSigmas is how far the errors of the windows looked back over must
-// exceed what the budget allows them before a finding begins, in standard
-// deviations of that allowance. Bit errors arrive at random, so a link that
-// runs at its budget counts a Poisson number around the allowance, with the
-// square root of the allowance as its standard deviation, and is over it in
-// about half of all stretches. At three standard deviations a link at or
-// below its budget begins a finding about once in a thousand independent
-// looks, however short the stretch looked at: a few windows need a much
-// larger relative excess than thirty.
-const pcieExcessSigmas = 3
 
 // rate is the errors per minute across the windows, and allowedRate what the
 // budget allows them per minute: the rounded-up budgets of the windows,
@@ -537,20 +587,35 @@ func (sum pcieWindowSummary) exceeds() bool {
 	return sum.rate() > sum.allowedRate()
 }
 
-// beyondChance reports whether the windows hold more errors than a link
-// running at its budget would count by chance (pcieExcessSigmas). A finding
-// begins only then.
+// beyondChance reports whether the windows together hold more errors than a
+// link running at its budget would count by chance. A finding begins only
+// then.
 func (sum pcieWindowSummary) beyondChance() bool {
-	return sum.exceeds() && float64(sum.errors) > sum.allowed+pcieExcessSigmas*math.Sqrt(sum.allowed)
+	return sum.exceeds() && beyondChance(float64(sum.errors), sum.allowed)
 }
 
-// repeated reports whether the windows over the budget are more than a burst
-// or two. One burst of errors, however large, is over the budget in two
-// windows in a row at most, so it takes model.PCIeSustainWindows windows in a
-// row, a link that errs steadily, or as many separate times over the budget,
-// a link that errs in bursts.
+// repeated reports whether the windows over the budget are more than one
+// burst can fill. One burst of errors, however large, is over the budget in
+// two windows in a row at most, so it takes model.PCIeSustainWindows windows
+// in a row, a link that errs steadily, or as many separate times over the
+// budget, a link that errs in bursts.
 func (sum pcieWindowSummary) repeated() bool {
 	return sum.longest >= model.PCIeSustainWindows || sum.runs >= model.PCIeSustainWindows
+}
+
+// beyondTwoBursts reports whether the windows still hold more errors than
+// chance explains when their two worst bursts are left out. A device reset, a
+// retrain or a hot-plug puts a burst of errors into one window, or two in a
+// row, and says nothing of the link once it is over. Without this, one burst
+// on a link that runs near its budget would make a verdict: the burst puts
+// the windows beyond chance, and the windows that link is over its budget in
+// by chance make the three separate times. Three windows far over the budget
+// in a row are no burst and are never left out, so a link that errs heavily
+// is a verdict at its third window and one that errs in bursts at its third
+// burst. A link that errs steadily a little over its budget has no burst to
+// leave out and is judged on all its windows.
+func (sum pcieWindowSummary) beyondTwoBursts() bool {
+	return beyondChance(float64(sum.restErrors), sum.restAllowed)
 }
 
 // logState logs one change of a link's finding; ended says why one that

@@ -454,6 +454,7 @@ func fullReport() model.Report {
 			OverBudgetRuns:        2,
 			OverBudgetLongestRun:  3,
 			RecentErrorsPerMinute: 70.25,
+			RecentBudgetPerMinute: 16,
 			WindowSeconds:         60,
 			Ends: []model.PCIeLinkEnd{{
 				BDF:           "0000:17:00.0",

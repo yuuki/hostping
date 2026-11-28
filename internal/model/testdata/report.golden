@@ -170,6 +170,7 @@
       "over_budget_runs": 2,
       "over_budget_longest_run": 3,
       "recent_errors_per_minute": 70.25,
+      "recent_budget_per_minute": 16,
       "window_seconds": 60,
       "ends": [
         {

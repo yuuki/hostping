@@ -173,83 +173,128 @@ func TestPCIeWatchLifetimeTotalIsNoEvidence(t *testing.T) {
 	}
 }
 
-// Gen4 x16 is allowed ceil(15.36) = 16 link errors a minute per end. A rate
-// within that, however steady, is no finding; one over it is a hint for two
-// windows and a verdict from the third. The finding then stands for as long
-// as one of the last 30 windows was over the budget, and says so.
+// A link that errs steadily and far over its budget is a hint for two
+// windows, which one burst could fill, and a verdict from the third. The
+// finding then stands for as long as the windows looked back over hold more
+// errors than the budget allows them, and its evidence says so: a few bad
+// minutes are cleared sooner than a heavy rate.
 func TestPCIeWatchSuspectThenSustainedThenEnds(t *testing.T) {
 	s := newLinkScript(t, 1e-12)
 	s.sample(0)
-	for i := 0; i < 10; i++ {
-		if s.minute(16); s.state() != "" {
-			t.Fatalf("window %d: 16 errors/min is the budget, not over it: %+v", i, s.last.Findings)
-		}
-	}
 	want := []model.PCIeLinkState{model.PCIeLinkSuspect, model.PCIeLinkSuspect, model.PCIeLinkSustained, model.PCIeLinkSustained}
 	for i, w := range want {
-		s.minute(17)
+		s.minute(100)
 		if s.state() != w {
-			t.Fatalf("window %d over the budget: state %q, want %q", i+1, s.state(), w)
+			t.Fatalf("window %d at 100 errors a minute: state %q, want %q", i+1, s.state(), w)
 		}
 		f := s.last.Findings[0]
-		if f.OverBudgetWindows != i+1 || f.OverBudgetRuns != 1 || f.OverBudgetLongestRun != i+1 || f.RecentWindows != 11+i ||
-			f.ErrorsPerMinute != 17 || f.BudgetPerMinute != 15.36 || f.WindowSeconds != 60 {
+		if f.OverBudgetWindows != i+1 || f.OverBudgetRuns != 1 || f.OverBudgetLongestRun != i+1 || f.RecentWindows != i+1 ||
+			f.ErrorsPerMinute != 100 || f.BudgetPerMinute != 15.36 || f.RecentErrorsPerMinute != 100 || f.RecentBudgetPerMinute != 16 || f.WindowSeconds != 60 {
 			t.Fatalf("window %d finding %+v", i+1, f)
 		}
 		if len(f.Ends) != 2 || f.Ends[0].BDF != scriptPort || !f.Ends[0].Port || f.Ends[0].Correctable != nil ||
-			f.Ends[1].BDF != scriptDev || f.Ends[1].Correctable[pci.AERBadTLP] != 17 {
-			t.Fatalf("window %d ends %+v, want the port first with nothing and the device with 17 Bad TLPs", i+1, f.Ends)
+			f.Ends[1].BDF != scriptDev || f.Ends[1].Correctable[pci.AERBadTLP] != 100 {
+			t.Fatalf("window %d ends %+v, want the port first with nothing and the device with 100 Bad TLPs", i+1, f.Ends)
 		}
 	}
 	if !s.logged("pcie.rnic0: suspect") || !s.logged("pcie.rnic0: sustained") || !s.logged("reported as pcie_link_errors") {
 		t.Fatalf("state changes not logged: %q", s.logs)
 	}
 	logs := len(s.logs)
-	// Windows within the budget: the verdict stands on the four before, and
-	// the evidence says which windows it stands on.
-	for i := 0; i < 2; i++ {
-		if s.minute(3); s.state() != model.PCIeLinkSustained {
-			t.Fatalf("clean window %d: state %q, want the sustained finding to stand", i+1, s.state())
+	// The errors stop. The four windows hold 400 errors, and the budget
+	// allows 16 a window: the finding stands until 25 windows are looked
+	// back over, 21 quiet windows later, and each window says what it
+	// stands on.
+	for i := 1; i <= 20; i++ {
+		if s.minute(0); s.state() != model.PCIeLinkSustained {
+			t.Fatalf("quiet window %d: state %q, want the sustained finding to stand on 400 errors in %d windows", i, s.state(), 4+i)
 		}
-		if f := s.last.Findings[0]; f.OverBudgetWindows != 4 || f.OverBudgetLongestRun != 4 || f.ErrorsPerMinute != 3 {
-			t.Fatalf("clean window %d finding %+v, want the last window's rate and the four windows over the budget", i+1, f)
+		if f := s.last.Findings[0]; f.OverBudgetWindows != 4 || f.OverBudgetLongestRun != 4 || f.ErrorsPerMinute != 0 || f.RecentErrorsPerMinute <= f.RecentBudgetPerMinute {
+			t.Fatalf("quiet window %d finding %+v, want the last window's rate and the four windows over the budget", i, f)
 		}
 	}
-	if ev := s.last.Findings[0].Evidence(); !strings.HasPrefix(ev, "3 link errors/min against a budget of 16/min in the last window; over the budget in 4 of the last 16 windows (1 time, at most 4 in a row), 15/min across them; ") {
-		t.Fatalf("evidence %q", ev)
+	want24 := "0 link errors/min against a budget of 16/min in the last window; 17/min across the last 24 windows against the 16/min the budget allows them, over it in 4 of them (1 time, at most 4 in a row); last window 60s"
+	if ev := s.last.Findings[0].Evidence(); ev != want24 {
+		t.Fatalf("evidence %q, want %q", ev, want24)
 	}
-	// A relapse is one more time over the budget, and the 30 windows start
-	// over from it.
-	if s.minute(40); s.state() != model.PCIeLinkSustained || s.last.Findings[0].OverBudgetWindows != 5 || s.last.Findings[0].OverBudgetRuns != 2 {
-		t.Fatalf("relapse: %+v", s.last.Findings)
+	if s.minute(0); s.state() != "" {
+		t.Fatalf("25 windows with 400 errors, which the budget allows them: finding %+v still stands", s.last.Findings)
+	}
+	if got := s.logs[logs:]; len(got) != 1 || got[0] != "hostping: pcie: pcie.rnic0: the link errors of its last 25 windows are within what the budget allows them; the sustained finding ends" {
+		t.Fatalf("log lines since the verdict %q, want the end of the finding and nothing else", got)
+	}
+
+	// Three windows at 1000 a minute hold more than the budget allows any
+	// 30 windows: that finding stands until the three windows are no longer
+	// among them.
+	for i := 0; i < 3; i++ {
+		s.minute(1000)
+	}
+	if s.state() != model.PCIeLinkSustained {
+		t.Fatalf("state %q after three windows at 1000 a minute, want sustained", s.state())
 	}
 	for i := 1; i < model.PCIeRecentWindows; i++ {
 		if s.minute(0); s.state() != model.PCIeLinkSustained {
-			t.Fatalf("clean window %d after the relapse: state %q, want the finding to stand while a window over the budget is among the last %d", i, s.state(), model.PCIeRecentWindows)
+			t.Fatalf("quiet window %d after 1000 a minute: state %q, want the finding to stand", i, s.state())
 		}
 	}
-	if f := s.last.Findings[0]; f.OverBudgetWindows != 1 || f.RecentWindows != model.PCIeRecentWindows {
-		t.Fatalf("finding %+v, want it to stand on the relapse alone by now", f)
-	}
 	if s.minute(0); s.state() != "" {
-		t.Fatalf("%d clean windows: finding %+v still stands", model.PCIeRecentWindows, s.last.Findings)
+		t.Fatalf("%d quiet windows: finding %+v still stands", model.PCIeRecentWindows, s.last.Findings)
 	}
-	if got := s.logs[logs:]; len(got) != 1 || !strings.Contains(got[0], "pcie.rnic0: no window over the budget among the last 30; the sustained finding ends") {
-		t.Fatalf("log lines since the verdict %q, want the end of the finding and nothing else", got)
+}
+
+// The budget is no sharp threshold. A steady rate at the budget, or a little
+// over it, is what a link at its budget counts by chance, and is no finding:
+// the windows looked back over must hold more than the budget allows them by
+// three standard deviations of that allowance. For 30 one-minute windows of
+// a Gen4 x16 link that is 546 errors, 18.2 a minute, against the 480 the
+// budget allows.
+func TestPCIeWatchARateNearTheBudgetIsNoFinding(t *testing.T) {
+	for _, rate := range []uint64{16, 17, 18} {
+		s := newLinkScript(t, 1e-12)
+		s.sample(0)
+		for i := 0; i < 90; i++ {
+			if s.minute(rate); s.state() != "" {
+				t.Fatalf("%d errors a minute, window %d: %+v", rate, i+1, s.last.Findings)
+			}
+		}
+		if len(s.logs) != 0 {
+			t.Fatalf("%d errors a minute: logged %q", rate, s.logs)
+		}
+	}
+	// 19 a minute is beyond chance once 17 windows hold it: 323 errors
+	// against the 272 allowed and the 49.5 of three standard deviations. No
+	// window is a burst, so the verdict comes without a hint before it.
+	s := newLinkScript(t, 1e-12)
+	s.sample(0)
+	for i := 1; i <= 16; i++ {
+		if s.minute(19); s.state() != "" {
+			t.Fatalf("19 errors a minute, window %d: %+v", i, s.last.Findings)
+		}
+	}
+	if s.minute(19); s.state() != model.PCIeLinkSustained {
+		t.Fatalf("19 errors a minute, window 17: state %q, want sustained", s.state())
+	}
+	want := "19 link errors/min against a budget of 16/min in the last window; 19/min across the last 17 windows against the 16/min the budget allows them, over it in 17 of them (1 time, at most 17 in a row); 0000:3b:00.0: BadTLP=19; last window 60s"
+	if got := s.last.Findings[0].Evidence(); got != want {
+		t.Fatalf("evidence %q, want %q", got, want)
+	}
+	if len(s.logs) != 1 || !strings.Contains(s.logs[0], "pcie.rnic0: sustained") {
+		t.Fatalf("log %q, want the verdict alone", s.logs)
 	}
 }
 
 // One burst of errors, however large, is a hint and never a verdict: it is
 // over the budget in one window, or in two in a row when it straddles their
-// boundary. Neither are two bursts. The hint stands, logged once, until none
-// of the last 30 windows was over the budget.
+// boundary. Neither are two bursts. The hint stands, logged once, while the
+// windows looked back over hold more errors than the budget allows them.
 func TestPCIeWatchOneBurstIsOnlyAHint(t *testing.T) {
 	s := newLinkScript(t, 1e-12)
 	s.sample(0)
 	if s.minute(1_000_000); s.state() != model.PCIeLinkSuspect {
 		t.Fatalf("burst: state %q, want suspect", s.state())
 	}
-	if ev := s.last.Findings[0].Evidence(); !strings.Contains(ev, "over the budget in the one window judged so far") {
+	if ev := s.last.Findings[0].Evidence(); !strings.HasPrefix(ev, "1000000 link errors/min against a budget of 16/min in the last window, the one window judged so far; ") {
 		t.Fatalf("evidence %q", ev)
 	}
 	for i := 1; i < model.PCIeRecentWindows; i++ {
@@ -260,7 +305,7 @@ func TestPCIeWatchOneBurstIsOnlyAHint(t *testing.T) {
 	if s.minute(0); s.state() != "" {
 		t.Fatalf("%d windows after the burst: %+v", model.PCIeRecentWindows, s.last.Findings)
 	}
-	if !s.logged("pcie.rnic0: no window over the budget among the last 30; the suspect finding ends") {
+	if !s.logged("pcie.rnic0: the link errors of its last 30 windows are within what the budget allows them; the suspect finding ends") {
 		t.Fatalf("end of the hint not logged: %q", s.logs)
 	}
 	logs := len(s.logs)
@@ -277,6 +322,22 @@ func TestPCIeWatchOneBurstIsOnlyAHint(t *testing.T) {
 	}
 	if got := len(s.logs) - logs; got != 1 {
 		t.Fatalf("%d log lines for one suspect that never ended: %q", got, s.logs[logs:])
+	}
+
+	// A small burst: 25 errors in each of two windows. Neither window is
+	// far over the budget, but the two together are beyond chance (50
+	// against the 32 allowed and the 17 of three standard deviations). Two
+	// windows are still what one burst fills, so it is a hint, and it ends
+	// when four windows hold the 50.
+	s = newLinkScript(t, 1e-12)
+	s.sample(0)
+	for i, w := range []struct {
+		errors uint64
+		want   model.PCIeLinkState
+	}{{25, ""}, {25, model.PCIeLinkSuspect}, {0, model.PCIeLinkSuspect}, {0, ""}} {
+		if s.minute(w.errors); s.state() != w.want {
+			t.Fatalf("small burst, window %d: state %q, want %q", i+1, s.state(), w.want)
+		}
 	}
 }
 
@@ -343,21 +404,17 @@ func TestPCIeWatchBurstsMakeAVerdict(t *testing.T) {
 			t.Fatalf("window %d: state %q, want %q", i+1, s.state(), want)
 		}
 	}
-	want := "0 link errors/min against a budget of 16/min in the last window; over the budget in 3 of the last 8 windows (3 separate times, at most 1 in a row), 450/min across them; last window 60s"
+	want := "0 link errors/min against a budget of 16/min in the last window; 450/min across the last 8 windows against the 16/min the budget allows them, over it in 3 of them (3 separate times, at most 1 in a row); last window 60s"
 	if got := s.last.Findings[0].Evidence(); got != want {
 		t.Fatalf("evidence %q, want %q", got, want)
 	}
 }
 
-// What bursts do not make a verdict. A link whose errors stay within its
-// budget over the windows looked back on is not accused for being over it
-// in a window three separate times: at a rate near the budget that happens
-// by chance. And bursts so far apart that fewer than three fall into the
-// last 30 windows stay a hint, which is the price of looking back no
-// further.
+// What bursts do not make a verdict.
 func TestPCIeWatchBurstsThatAreNoVerdict(t *testing.T) {
 	// 17 errors in one window of every ten, nothing in between: over the
-	// budget of 16 a minute three times in 30 windows, at 1.7 a minute.
+	// budget of 16 a minute three times in 30 windows, at 1.7 a minute
+	// across them. Nothing: the link runs far within its budget.
 	s := newLinkScript(t, 1e-12)
 	s.sample(0)
 	for i := 0; i < 240; i++ {
@@ -365,26 +422,18 @@ func TestPCIeWatchBurstsThatAreNoVerdict(t *testing.T) {
 		if i%10 == 0 {
 			n = 17
 		}
-		if s.minute(n); s.state() != model.PCIeLinkSuspect {
-			t.Fatalf("window %d: state %q, want suspect: %+v", i+1, s.state(), s.last.Findings)
+		if s.minute(n); s.state() != "" {
+			t.Fatalf("window %d: state %q, want no finding: %+v", i+1, s.state(), s.last.Findings)
 		}
 	}
-	if f := s.last.Findings[0]; f.OverBudgetRuns != 3 || math.Abs(f.RecentErrorsPerMinute-1.7) > 1e-9 {
-		t.Fatalf("finding %+v, want 3 times over the budget at 1.7 errors a minute", f)
-	}
-	// A suspect names no cause, so the log is where it shows: once when it
-	// begins, and again when it is over the budget 30 windows or more after
-	// it was last logged.
-	if len(s.logs) != 8 || !strings.Contains(s.logs[0], "pcie.rnic0: suspect (") || !strings.HasSuffix(s.logs[0], "a hint, no verdict yet") {
-		t.Fatalf("log of four hours %q, want the hint and its seven repeats, one per 30 windows", s.logs)
-	}
-	for _, l := range s.logs[1:] {
-		if !strings.Contains(l, "over the budget in 3 of the last 30 windows (3 separate times, at most 1 in a row), 2/min across them") || !strings.HasSuffix(l, ": still a hint, no verdict") {
-			t.Fatalf("repeat %q", l)
-		}
+	if len(s.logs) != 0 {
+		t.Fatalf("log %q for a link within its budget", s.logs)
 	}
 
-	// A large burst every 15 minutes: two in any 30 windows.
+	// A large burst every 15 minutes: two in any 30 windows, which is the
+	// price of looking back no further. It stays a hint, and the log is
+	// where it shows: once when it begins, and again when a burst comes 30
+	// windows or more after it was last logged.
 	s = newLinkScript(t, 1e-12)
 	s.sample(0)
 	for i := 0; i < 240; i++ {
@@ -396,8 +445,89 @@ func TestPCIeWatchBurstsThatAreNoVerdict(t *testing.T) {
 			t.Fatalf("window %d: state %q, want suspect: %+v", i+1, s.state(), s.last.Findings)
 		}
 	}
-	if len(s.logs) != 8 {
+	if len(s.logs) != 8 || !strings.HasSuffix(s.logs[0], "a hint, no verdict yet") {
 		t.Fatalf("log %q, want the hint and one repeat per 30 windows: 8 lines in four hours", s.logs)
+	}
+	for _, l := range s.logs[1:] {
+		if !strings.Contains(l, "pcie.rnic0: suspect (") || !strings.Contains(l, "over it in 2 of them (2 separate times, at most 1 in a row)") || !strings.HasSuffix(l, ": still a hint, no verdict") {
+			t.Fatalf("repeat %q", l)
+		}
+	}
+
+	// Three bursts of 200 errors in a quiet half hour: the 600 errors are
+	// beyond chance for 30 windows, and they came three separate times. But
+	// two bursts are left out of the judgement, and the third alone, 200
+	// errors in 19 windows, is not beyond chance. A hint.
+	s = newLinkScript(t, 1e-12)
+	s.sample(0)
+	for i := 0; i < 30; i++ {
+		n := uint64(0)
+		if i%10 == 0 {
+			n = 200
+		}
+		if s.minute(n); s.state() != model.PCIeLinkSuspect {
+			t.Fatalf("window %d: state %q, want suspect: %+v", i+1, s.state(), s.last.Findings)
+		}
+	}
+	if f := s.last.Findings[0]; f.OverBudgetRuns != 3 || f.RecentErrorsPerMinute != 20 {
+		t.Fatalf("finding %+v, want 3 times over the budget at 20 errors a minute", f)
+	}
+	if s.minute(0); s.state() != "" {
+		t.Fatalf("finding %+v once the first burst is no longer looked back on: 400 errors are what the budget allows 30 windows", s.last.Findings)
+	}
+}
+
+// One burst on a link that runs near its budget is still one burst. Such a
+// link is over its budget in a window now and then by chance, here in every
+// third, so with the burst it is over it at three separate times and more,
+// and the burst alone puts the windows beyond chance. The burst is left out
+// of the judgement, and what remains is a link within its budget.
+func TestPCIeWatchOneBurstNearTheBudgetIsOnlyAHint(t *testing.T) {
+	s := newLinkScript(t, 1e-12)
+	s.sample(0)
+	background := func(i int) uint64 {
+		if i%3 == 2 {
+			return 18 // over the budget of 16
+		}
+		return 12 // 14 a minute across three windows
+	}
+	for i := 0; i < 60; i++ {
+		if s.minute(background(i)); s.state() != "" {
+			t.Fatalf("window %d of the background: %+v", i+1, s.last.Findings)
+		}
+	}
+	for _, bursts := range []int{1, 2} {
+		for b := 0; b < bursts; b++ {
+			s.minute(100_000)
+			for i := 0; i < 5; i++ {
+				s.minute(background(i))
+			}
+		}
+		for i := 0; i < model.PCIeRecentWindows-6*bursts; i++ {
+			s.minute(background(i))
+			f := s.last.Findings
+			if s.state() != model.PCIeLinkSuspect || f[0].OverBudgetRuns < model.PCIeSustainWindows {
+				t.Fatalf("%d burst(s), window %d after: %+v, want a suspect although the link was over its budget at %d separate times and more", bursts, i+1, f, model.PCIeSustainWindows)
+			}
+		}
+		// The first burst is no longer looked back on: with one burst the
+		// finding ends, and so it does when the second has gone too.
+		for i := 0; i < 6*bursts; i++ {
+			s.minute(background(i))
+		}
+		if s.state() != "" {
+			t.Fatalf("%d burst(s): finding %+v still stands when no burst is looked back on", bursts, s.last.Findings)
+		}
+	}
+	// A third burst within the 30 windows is the verdict.
+	for b := 0; b < 3; b++ {
+		s.minute(100_000)
+		for i := 0; i < 5; i++ {
+			s.minute(background(i))
+		}
+	}
+	if s.state() != model.PCIeLinkSustained {
+		t.Fatalf("three bursts: state %q, want sustained", s.state())
 	}
 }
 
@@ -434,19 +564,34 @@ func TestPCIeWatchCountsAnEndByItsLargestRow(t *testing.T) {
 			t.Fatalf("window %d: %+v for three rows of 10 at one end", w+1, s.last.Findings)
 		}
 	}
-	// The largest row over the budget is over it, whatever the others hold.
-	s.dev.Correctable[pci.AERRxErr] += 5
-	if s.minute(17); s.state() != model.PCIeLinkSuspect || s.last.Findings[0].ErrorsPerMinute != 17 {
-		t.Fatalf("17 Bad TLPs and 5 Receiver Errors: %+v, want a suspect at 17 a minute", s.last.Findings)
+	// The largest row is the count, whatever the others hold: 200 Bad TLPs
+	// and 150 Receiver Errors are 200 errors.
+	s.dev.Correctable[pci.AERRxErr] += 150
+	if s.minute(200); s.state() != model.PCIeLinkSuspect || s.last.Findings[0].ErrorsPerMinute != 200 {
+		t.Fatalf("200 Bad TLPs and 150 Receiver Errors: %+v, want a suspect at 200 a minute", s.last.Findings)
+	}
+	// The same count split over five rows of 40 is 40 errors, as far as the
+	// counters can tell, and three such windows are a verdict at 40.
+	t5 := newLinkScript(t, 1e-12)
+	t5.sample(0)
+	for w := 0; w < 3; w++ {
+		for _, row := range []string{pci.AERRxErr, pci.AERBadDLLP, pci.AERRollover, pci.AERTimeout} {
+			t5.dev.Correctable[row] += 40
+		}
+		t5.minute(40)
+	}
+	if t5.state() != model.PCIeLinkSustained || t5.last.Findings[0].ErrorsPerMinute != 40 {
+		t.Fatalf("five rows of 40: %+v, want sustained at 40 a minute", t5.last.Findings)
 	}
 }
 
-// The evidence prints the rate and the budget the way they compared. Windows
-// are seldom exactly a minute long, so a count just over the budget is a
-// rate that rounds to the budget.
+// The evidence prints each rate and the limit it was judged against the way
+// they compared. Windows are seldom exactly a minute long, so a count just
+// over the budget is a rate that rounds to the budget.
 func TestPCIeWatchEvidenceNeverSaysOverAtTheBudget(t *testing.T) {
 	s := newLinkScript(t, 1e-12)
 	s.sample(0)
+	s.minute(1000) // a burst, so that a finding stands
 	for i := 0; i < 5; i++ {
 		s.sample(10 * time.Second)
 	}
@@ -457,7 +602,7 @@ func TestPCIeWatchEvidenceNeverSaysOverAtTheBudget(t *testing.T) {
 	if s.state() != model.PCIeLinkSuspect {
 		t.Fatalf("state %q, want suspect", s.state())
 	}
-	want := "16.5 link errors/min against a budget of 16/min in the last window; over the budget in the one window judged so far; 0000:3b:00.0: BadTLP=17; last window 62s"
+	want := "16.5 link errors/min against a budget of 16.0/min in the last window; 500/min across the last 2 windows against the 16/min the budget allows them, over it in 2 of them (1 time, at most 2 in a row); 0000:3b:00.0: BadTLP=17; last window 62s"
 	if got := s.last.Findings[0].Evidence(); got != want {
 		t.Fatalf("evidence %q, want %q", got, want)
 	}
@@ -767,19 +912,28 @@ func TestPCIeWatchSaysWhyAnUncorrectableFindingEnds(t *testing.T) {
 }
 
 // A sample interval longer than a minute makes every sample a window, and
-// the rate is still per minute.
+// the rate is still per minute. A longer window holds more of what the
+// budget allows, so a smaller excess is beyond chance: 20 a minute over
+// three windows of ten minutes is, where three of one minute are not.
 func TestPCIeWatchLongInterval(t *testing.T) {
 	s := newLinkScript(t, 1e-12)
 	s.sample(0)
 	for i := 0; i < 3; i++ {
-		s.dev.Correctable[pci.AERBadTLP] += 170 // 17 a minute over ten minutes
+		s.dev.Correctable[pci.AERBadTLP] += 200 // 20 a minute over ten minutes
 		s.sample(10 * time.Minute)
 	}
 	if s.state() != model.PCIeLinkSustained {
 		t.Fatalf("state %q, want sustained", s.state())
 	}
-	if f := s.last.Findings[0]; f.ErrorsPerMinute != 17 || f.WindowSeconds != 600 {
+	if f := s.last.Findings[0]; f.ErrorsPerMinute != 20 || f.WindowSeconds != 600 || f.RecentErrorsPerMinute != 20 || f.RecentBudgetPerMinute != 16 {
 		t.Fatalf("finding %+v", f)
+	}
+	short := newLinkScript(t, 1e-12)
+	short.sample(0)
+	for i := 0; i < 3; i++ {
+		if short.minute(20); short.state() != "" {
+			t.Fatalf("window %d of one minute at 20 a minute: %+v", i+1, short.last.Findings)
+		}
 	}
 }
 
@@ -1588,7 +1742,7 @@ func TestMonitorPCIeFromSysfs(t *testing.T) {
 	if f.Link != "pcie.gpu0" || f.State != model.PCIeLinkSustained || f.ErrorsPerMinute != 60 || f.OverBudgetWindows != 3 {
 		t.Fatalf("finding %+v, want pcie.gpu0 sustained at 60/min", f)
 	}
-	want := "60 link errors/min against a budget of 16/min in the last window; over the budget in 3 of the last 3 windows (1 time, at most 3 in a row), 60/min across them; 0000:41:00.0: BadTLP=60; last window 60s"
+	want := "60 link errors/min against a budget of 16/min in the last window; 60/min across the last 3 windows against the 16/min the budget allows them, over it in 3 of them (1 time, at most 3 in a row); 0000:41:00.0: BadTLP=60; last window 60s"
 	if f.Evidence() != want {
 		t.Fatalf("evidence %q, want %q", f.Evidence(), want)
 	}

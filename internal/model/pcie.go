@@ -16,19 +16,18 @@ type PCIeLinkState string
 const (
 	// PCIeLinkSuspect: the link's last PCIeRecentWindows judged windows
 	// together counted more link errors than its bit-error budget allows
-	// them, by more than chance explains, but in a burst or two: never
-	// PCIeSustainWindows windows in a row over the budget, nor that many
-	// separate times. It is a hint: it can start a targeted probe
+	// them, by more than chance explains, and a burst or two account for
+	// that. It is a hint: it can start a targeted probe
 	// (--pcie-probe-interval) and names no cause.
 	PCIeLinkSuspect PCIeLinkState = "suspect"
 	// PCIeLinkSustained: the link keeps counting more link errors than its
 	// budget allows. Its last PCIeRecentWindows judged windows together
 	// counted more than the budget allows them, by more than chance
-	// explains, and PCIeSustainWindows of them in a row were over the
-	// budget, or the link was over it that many separate times. It is a
-	// verdict, pcie_link_errors. Like a suspect it stands until the errors
-	// of the windows looked back over are within what the budget allows
-	// them.
+	// explains; PCIeSustainWindows of them in a row were over the budget,
+	// or the link was over it that many separate times; and the same holds
+	// with the two worst bursts left out. It is a verdict,
+	// pcie_link_errors. Like a suspect it stands until the errors of the
+	// windows looked back over are within what the budget allows them.
 	PCIeLinkSustained PCIeLinkState = "sustained"
 	// PCIeLinkUncorrectable: an end of the link recorded an uncorrectable
 	// link error (Data Link Protocol Error, Surprise Down) in one of the
@@ -43,7 +42,7 @@ func (s PCIeLinkState) Proven() bool {
 }
 
 // PCIeSustainWindows is how many judged windows in a row over its bit-error
-// budget, or how many separate times over it, make a link's errors
+// budget, or how many separate times over it, a link's errors take to be
 // sustained: one burst, however large, touches two windows in a row at
 // most. It is also how many windows an uncorrectable link error stands for.
 const PCIeSustainWindows = 3
@@ -76,17 +75,19 @@ type PCIeLinkFinding struct {
 	BudgetPerMinute float64 `json:"budget_per_minute,omitempty"`
 	// RecentWindows is how many judged windows the finding looks back over,
 	// the last one included: at most PCIeRecentWindows, fewer while the
-	// link has not been judged for that long. OverBudgetWindows is how many
-	// of them were over the budget, OverBudgetRuns how many separate times
-	// that was (windows in a row count as one), and OverBudgetLongestRun
-	// the most windows in a row. RecentErrorsPerMinute is the errors per
-	// minute across all of them and RecentBudgetPerMinute what the budget
-	// allows them per minute: the budget of each window, rounded up,
-	// weighted by its length. A suspect or sustained finding stands exactly
-	// while the first is above the second. A rate with no budget is not
-	// judged: no window is looked back over, the counts are 0 and the two
-	// rates are absent. The first is also absent when the windows counted
-	// no error.
+	// link has not been judged for that long. RecentErrorsPerMinute is the
+	// errors per minute across all of them and RecentBudgetPerMinute what
+	// the budget allows them per minute: the budget of each window, rounded
+	// up, weighted by its length. A suspect or sustained finding stands
+	// exactly while the first is above the second.
+	//
+	// OverBudgetWindows is how many of the windows were over the budget,
+	// OverBudgetRuns how many separate times that was (windows in a row
+	// count as one) and OverBudgetLongestRun the most windows in a row.
+	//
+	// A rate with no budget is not judged: no window is looked back over,
+	// the counts are 0 and the two rates are absent. The first rate is also
+	// absent when the windows counted no error.
 	RecentWindows         int     `json:"recent_windows"`
 	OverBudgetWindows     int     `json:"over_budget_windows"`
 	OverBudgetRuns        int     `json:"over_budget_runs"`
