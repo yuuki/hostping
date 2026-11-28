@@ -357,16 +357,17 @@ func TestRecovery(t *testing.T) {
 
 // The verdict changes at exactly the documented points. A signal is drifted
 // when the median of its recent days has moved by the threshold, 5% here, and
-// not a little before. It stays drifted while two or more of its recent days
-// still read worse than the reference by half the threshold, 2.5%, and stops
-// when one does or none.
+// not a little before. It stops when that median is back inside half the
+// threshold, 2.5%, and at most one of the recent days still reads worse by
+// the whole threshold.
 func TestVerdictBoundaries(t *testing.T) {
 	const (
-		atThreshold   = 0.95  // exactly 5% down
-		belowIt       = 0.951 // 4.9% down
-		atHalf        = 0.975 // exactly 2.5% down
-		belowHalf     = 0.976
-		wellRecovered = 1.0
+		atThreshold = 0.95  // exactly 5% down
+		belowIt     = 0.951 // 4.9% down
+		atHalf      = 0.975 // exactly 2.5% down
+		belowHalf   = 0.976
+		healthy     = 1.0
+		low         = 0.92
 	)
 	enters := func(level float64) model.DriftStatus {
 		s := newSeries(t)
@@ -385,7 +386,7 @@ func TestVerdictBoundaries(t *testing.T) {
 	leaves := func(week [7]float64) model.DriftStatus {
 		s := newSeries(t)
 		s.days(7, flat)
-		s.days(10, func(int) float64 { return 0.92 })
+		s.days(10, func(int) float64 { return low })
 		if s.last.Status != model.DriftDrifted {
 			t.Fatalf("8%% down: %s", s.last.Status)
 		}
@@ -394,21 +395,27 @@ func TestVerdictBoundaries(t *testing.T) {
 		s.observe(nil, Software{})
 		return s.res.Paths[0].Status
 	}
-	r := wellRecovered
-	for _, c := range []struct {
+	r, h, b, a, c := healthy, atHalf, belowHalf, atThreshold, belowIt
+	for _, tc := range []struct {
 		name string
 		week [7]float64
 		want model.DriftStatus
 	}{
-		{"no day worse", [7]float64{r, r, r, r, r, r, r}, model.DriftStable},
-		{"one day still low", [7]float64{r, r, r, 0.92, r, r, r}, model.DriftStable},
-		{"two days still low", [7]float64{r, 0.92, r, r, 0.92, r, r}, model.DriftDrifted},
-		{"two days at exactly half the threshold", [7]float64{r, atHalf, r, r, atHalf, r, r}, model.DriftDrifted},
-		{"two days just inside half the threshold", [7]float64{r, belowHalf, r, r, belowHalf, r, r}, model.DriftStable},
-		{"every day in the band between half and the whole", [7]float64{0.96, 0.96, 0.96, 0.96, 0.96, 0.96, 0.96}, model.DriftDrifted},
+		{"every day back at the reference", [7]float64{r, r, r, r, r, r, r}, model.DriftStable},
+		// The single days, by the whole threshold.
+		{"one day still low", [7]float64{r, r, r, low, r, r, r}, model.DriftStable},
+		{"two days still low", [7]float64{r, low, r, r, low, r, r}, model.DriftDrifted},
+		{"two days at exactly the threshold", [7]float64{r, a, r, r, a, r, r}, model.DriftDrifted},
+		{"two days just inside the threshold", [7]float64{r, c, r, r, c, r, r}, model.DriftStable},
+		{"three days low, the median back", [7]float64{low, r, low, r, low, r, r}, model.DriftDrifted},
+		// The median, by half the threshold.
+		{"the median at exactly half the threshold", [7]float64{h, h, h, h, r, r, r}, model.DriftDrifted},
+		{"the median just inside half the threshold", [7]float64{b, b, b, b, r, r, r}, model.DriftStable},
+		{"every day between half the threshold and the whole", [7]float64{0.96, 0.96, 0.96, 0.96, 0.96, 0.96, 0.96}, model.DriftDrifted},
+		{"the median inside half, one day past the threshold", [7]float64{b, b, b, low, b, b, b}, model.DriftStable},
 	} {
-		if got := leaves(c.week); got != c.want {
-			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		if got := leaves(tc.week); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
 		}
 	}
 }
@@ -436,9 +443,10 @@ func TestHysteresis(t *testing.T) {
 		t.Fatalf("back inside the band: %s after %d flips, want the verdict held", held.last.Status, held.flips)
 	}
 	// The finding says why a signal that is below the threshold is still
-	// reported.
-	if f := held.finding(model.DriftBandwidth); f.Change >= f.Threshold || f.WorseDays != 7 || f.RecentDays != 7 {
-		t.Fatalf("finding = %+v, want a change below the threshold with every recent day worse by half of it", f)
+	// reported: its change is not back inside half of it. No single day is
+	// past the threshold any more.
+	if f := held.finding(model.DriftBandwidth); f.Change >= f.Threshold || f.Change < f.Threshold/2 || f.WorseDays != 0 || f.RecentDays != 7 {
+		t.Fatalf("finding = %+v, want a change between half the threshold and the threshold, with no recent day past it", f)
 	}
 	held.days(10, func(int) float64 { return 0.98 })
 	if held.last.Status != model.DriftStable || held.flips != 2 {
@@ -880,12 +888,13 @@ func TestThresholdIsTheTrackers(t *testing.T) {
 			t.Errorf("at %.1f%% of the reference: logs = %q, want recovered: %v", c.level*100, res.Logs, c.recovered)
 		}
 	}
-	// A lower threshold does not let a drifted signal go more easily than
-	// the one it drifted at.
+	// The threshold of a drifted signal follows --drift-th down as well: it
+	// is computed like that of any other signal, and is not the one the
+	// signal drifted at.
 	tight := New(0.02, []PathIdent{gpuPath}, nil, reload(t, s.tr.File()))
 	res = tight.Observe(s.now, nil, Software{})
-	if res.Paths[0].Status != model.DriftDrifted || res.Paths[0].Changes[0].Threshold != 0.05 {
-		t.Fatalf("at a 2%% threshold: %s with threshold %v, want drifted at the 5%% it drifted at", res.Paths[0].Status, res.Paths[0].Changes[0].Threshold)
+	if res.Paths[0].Status != model.DriftDrifted || res.Paths[0].Changes[0].Threshold != 0.02 || len(res.Logs) != 0 {
+		t.Fatalf("at a 2%% threshold: %s with threshold %v (%q), want drifted at 2%%", res.Paths[0].Status, res.Paths[0].Changes[0].Threshold, res.Logs)
 	}
 }
 

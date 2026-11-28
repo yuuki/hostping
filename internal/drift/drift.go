@@ -60,16 +60,18 @@ const (
 	// is read from.
 	minScatterDays = 8
 	// upsideQuantile marks a path's best days (its best tenth) and
-	// goodQuantile its good days (its best quarter). upsideSigmas is how
-	// far the first lies below the mean of a normal distribution, in
-	// standard deviations, and goodSigmas how far it lies below the second.
-	// upsideFactor is how far beyond what the better side shows the
-	// day-to-day scatter still counts as scatter.
+	// goodQuantile its good days (its best quarter); the worst and the bad
+	// days are their mirror images.
 	upsideQuantile = 0.10
 	goodQuantile   = 0.25
-	upsideSigmas   = 1.2816
-	goodSigmas     = 0.607
-	upsideFactor   = 3
+	// enterSlack and staySlack are how far beyond what the days themselves
+	// show the day-to-day scatter still counts as scatter (see scatter),
+	// for a signal that is not drifted and for one that is. The estimate of
+	// what the days show is rough, so a healthy path needs slack not to be
+	// reported for a low estimate; a drifted signal gets less of it, so
+	// that a degradation is not let go for a high one.
+	enterSlack = 4
+	staySlack  = 3
 	// stepShare is the share of a signal's change against its reference
 	// that the best single step through the window must account for, for
 	// the change to be a step. stepSpan is the fewest daily values on
@@ -164,11 +166,10 @@ type Reference struct {
 type Verdict struct {
 	// Since is the day the signal was first judged drifted.
 	Since int `json:"since"`
-	// Threshold is the change it had to reach then. The signal stays
-	// drifted by this threshold, not by what the days since make of the
-	// path's scatter: a degradation that comes and goes from day to day
-	// would otherwise raise the bar it has to clear and report itself as
-	// recovered.
+	// Threshold is the change it had to reach then. It is kept to tell why
+	// the signal stops being drifted: because its change is back inside
+	// half of this, or because the threshold has moved. The threshold in
+	// force is computed anew with every run (PathHistory.threshold).
 	Threshold float64 `json:"threshold"`
 }
 
@@ -766,19 +767,21 @@ func (h *PathHistory) recent(day int) []Day {
 
 // threshold is the change the signal s of the path has to reach to be judged
 // drifted: th, or noiseK times the scatter of its window when that is more.
-// For a signal that is drifted (proven set), only scatter that shows on the
-// better side of the reference counts (see provenScatter).
-func (h *PathHistory) threshold(s signal, th float64, proven bool) float64 {
+// It is computed anew from the window with every run and is never frozen:
+// a threshold taken from a young window is too rough to hold a verdict for
+// months. For a signal that is drifted the scatter is read with less slack
+// (staySlack).
+func (h *PathHistory) threshold(s signal, th float64, drifted bool) float64 {
 	ref := s.value(h.Ref.Reading)
 	xs := make([]float64, len(h.Days))
 	for i, d := range h.Days {
 		xs[i] = s.worse(s.value(d.Reading))
 	}
-	noise := scatter(xs, s.worse(ref))
-	if proven {
-		noise = provenScatter(xs, s.worse(ref))
+	slack := float64(enterSlack)
+	if drifted {
+		slack = staySlack
 	}
-	return math.Max(th, noiseK*noise/ref)
+	return math.Max(th, noiseK*scatter(xs, s.worse(ref), slack)/ref)
 }
 
 // judge is the path's state at day and the findings of its drifted signals.
@@ -786,12 +789,13 @@ func (h *PathHistory) threshold(s signal, th float64, proven bool) float64 {
 // drifted or stopped being drifted.
 //
 // A signal becomes drifted when the median of its recent days has moved by
-// its threshold. It stops when at most one of the recent days still reads
-// worse than the reference by half the threshold it drifted at. The two
-// sides differ on purpose. A level that sits near the threshold must not
-// change its verdict with every day's noise, and a device that is degraded
-// on some days and fine on others must not be reported as recovered on the
-// days the fine ones are in the majority.
+// its threshold. It stops when that median is back inside half the
+// threshold and at most one of the recent days still reads worse than the
+// reference by the whole of it. Half the threshold, so that a level that
+// sits near the threshold does not change its verdict with every day's
+// noise. And the single days, so that a device that is degraded on some
+// days and fine on others is not reported as recovered in a week in which
+// the fine days are the majority.
 func (t *Tracker) judge(p PathIdent, h *PathHistory, day int) (model.PathDrift, []model.DriftFinding, []string) {
 	pd := model.PathDrift{RNIC: p.RNIC, Endpoint: p.Endpoint}
 	if h.Ref == nil {
@@ -812,23 +816,17 @@ func (t *Tracker) judge(p PathIdent, h *PathHistory, day int) (model.PathDrift, 
 		change := s.change(ref, now)
 		v, was := h.Drifted[s.name]
 		bar := h.threshold(s, t.th, was)
-		if was {
-			// The threshold it drifted at. It rises when the operator raises
-			// --drift-th past it, or when the path has since shown, on the
-			// better side of its reference, that it scatters by more.
-			bar = math.Max(bar, v.Threshold)
-		}
 		pd.Changes = append(pd.Changes, model.DriftChange{Signal: s.name, Change: change, Threshold: bar})
 		worseDays := 0
 		for _, d := range recent {
-			if s.change(ref, s.value(d.Reading)) >= bar/2 {
+			if s.change(ref, s.value(d.Reading)) >= bar {
 				worseDays++
 			}
 		}
 		switch {
 		case !was && change < bar:
 			continue
-		case was && worseDays <= 1:
+		case was && change < bar/2 && worseDays <= 1:
 			delete(h.Drifted, s.name)
 			how := "recovered"
 			if change >= v.Threshold/2 {
@@ -894,7 +892,7 @@ func FormatFinding(f model.DriftFinding) string {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s->%s %s %s against its reference %s (%+.1f%%, threshold %.1f%%; reference %s..%s, recent %s..%s, %d of %d recent days worse by half the threshold), shape %s",
+	fmt.Fprintf(&b, "%s->%s %s %s against its reference %s (%+.1f%%, threshold %.1f%%; reference %s..%s, recent %s..%s, %d of %d recent days worse by the threshold), shape %s",
 		f.RNIC, f.Endpoint, f.Signal, formatValue(s, f.Recent), formatValue(s, f.Reference), signed(s, f.Change)*100, f.Threshold*100,
 		f.ReferenceFrom, f.ReferenceTo, f.RecentFrom, f.RecentTo, f.WorseDays, f.RecentDays, f.Shape)
 	if f.StepOn != "" {

@@ -22,14 +22,24 @@ func median(vs []float64) float64 {
 	return s[mid-1]/2 + s[mid]/2
 }
 
+// sorted is vs in ascending order. vs is not modified.
+func sorted(vs []float64) []float64 {
+	s := append([]float64(nil), vs...)
+	sort.Float64s(s)
+	return s
+}
+
 // quantile is the q-quantile (0 to 1) of vs by linear interpolation between
 // the two nearest order statistics, and 0 for none. vs is not modified.
 func quantile(vs []float64, q float64) float64 {
-	if len(vs) == 0 {
+	return quantileOf(sorted(vs), q)
+}
+
+// quantileOf is quantile for values that are in ascending order already.
+func quantileOf(s []float64, q float64) float64 {
+	if len(s) == 0 {
 		return 0
 	}
-	s := append([]float64(nil), vs...)
-	sort.Float64s(s)
 	pos := q * float64(len(s)-1)
 	lo := int(math.Floor(pos))
 	hi := int(math.Ceil(pos))
@@ -43,55 +53,87 @@ func quantile(vs []float64, q float64) float64 {
 //
 // Noise goes both ways. A path that scatters reads better than usual about
 // as often as it reads worse, so its day-to-day scatter (dayScatter) shows
-// on the better side too. A path that is degraded on some days and fine on
-// others moves as much from day to day, but only to the worse side: that
-// movement is the degradation, and it must not raise the bar the
-// degradation has to clear. So the day-to-day scatter counts only as far as
-// the better side bears it out, with upsideFactor of slack.
+// at both ends of its window. A path that is degraded on some days and fine
+// on others moves as much from day to day, but between two levels: that
+// movement is the degradation, and it must not raise the threshold the
+// degradation has to reach. So the day-to-day scatter counts only as far as
+// the path's own days bear it out, with slack times what they show.
 //
-// The better side is read in two ways, and the larger counts. Against the
-// reference (upsideOfReference), which sees a path that swings evenly
-// around its reference between two levels. And among the path's best days
-// themselves (upsideOfBestDays), which does not depend on the reference:
-// that is a median of refDays values and lies off the path's true level by
-// a share of the scatter, and where it lies on the better side, the first
-// reading alone would take real noise for degradation.
-func scatter(xs []float64, ref float64) float64 {
-	return math.Min(dayScatter(xs), upsideFactor*math.Max(upsideOfReference(xs, ref), upsideOfBestDays(xs)))
+// They bear it out in two ways, and the larger counts. By days that read
+// better than the reference (upsideOfReference), which shows a path that
+// swings around its reference between two levels. And by the spread of the
+// days at either end of the window among themselves (tailSpread), which
+// does not depend on the reference: a path that only scatters has its days
+// spread out at both ends, and a path with a healthy and a degraded level
+// has days that sit close together at one end at least.
+func scatter(xs []float64, ref, slack float64) float64 {
+	s := sorted(xs)
+	return math.Min(dayScatter(xs), slack*math.Max(upsideOfReference(s, ref), tailSpread(s)))
 }
 
-// provenScatter is scatter without the reading among the best days. It is
-// what may raise the threshold of a signal that is already drifted. There
-// the window holds the degradation itself, and when most of its days are
-// degraded the best days are the few fine ones against the many degraded
-// ones, which upsideOfBestDays would take for scatter. Values on the better
-// side of the reference cannot be degradation.
-func provenScatter(xs []float64, ref float64) float64 {
-	return math.Min(dayScatter(xs), upsideFactor*upsideOfReference(xs, ref))
-}
-
-// upsideOfReference is how far the daily values xs reach on the better side
+// upsideOfReference is how far the daily values s reach on the better side
 // of ref, as the standard deviation of a normal scatter around ref that
-// would reach as far: the distance from ref to the upsideQuantile of xs (its
-// best days), over upsideSigmas. It is 0 when the best days are no better
-// than ref, and for fewer than minScatterDays values. xs and ref are turned
-// so that higher is worse.
-func upsideOfReference(xs []float64, ref float64) float64 {
-	if len(xs) < minScatterDays {
+// would reach as far: the distance from ref to the upsideQuantile of s (its
+// best days), over the distance of that quantile from the mean of a normal
+// distribution. It is 0 when the best days are no better than ref, and for
+// fewer than minScatterDays values. s is in ascending order, and s and ref
+// are turned so that higher is worse.
+func upsideOfReference(s []float64, ref float64) float64 {
+	if len(s) < minScatterDays {
 		return 0
 	}
-	return math.Max(0, ref-quantile(xs, upsideQuantile)) / upsideSigmas
+	return math.Max(0, ref-quantileOf(s, upsideQuantile)) / -normQuantile(upsideQuantile)
 }
 
-// upsideOfBestDays is how far the best days of xs lie from its good days,
-// as the standard deviation of a normal scatter with that spread: the
-// distance from the goodQuantile of xs to its upsideQuantile, over
-// goodSigmas. It is 0 for fewer than minScatterDays values.
-func upsideOfBestDays(xs []float64) float64 {
-	if len(xs) < minScatterDays {
+// tailSpread is how far apart the days at one end of s lie among
+// themselves, as the standard deviation of a normal scatter with that
+// spread, for the end where they lie closer: the distance from the
+// upsideQuantile of s (its best days) to its good days, and the same from
+// the worst days, each over the distance between those two quantiles of a
+// normal distribution. It is 0 for fewer than minScatterDays values. s is in
+// ascending order.
+//
+// The good days are the goodQuantile of s, and at least its refDays-th
+// best value. While a path's reference days are still in its window, that
+// many of its days are known to be healthy, and a quantile between fewer
+// values than that is too rough to hold a threshold up: a young window
+// would report noise.
+func tailSpread(s []float64) float64 {
+	n := len(s)
+	if n < minScatterDays {
 		return 0
 	}
-	return (quantile(xs, goodQuantile) - quantile(xs, upsideQuantile)) / goodSigmas
+	lo := upsideQuantile
+	hi := math.Max(goodQuantile, float64(refDays-1)/float64(n-1))
+	width := normQuantile(hi) - normQuantile(lo)
+	better := quantileOf(s, hi) - quantileOf(s, lo)
+	worse := quantileOf(s, 1-lo) - quantileOf(s, 1-hi)
+	return math.Min(better, worse) / width
+}
+
+// normQuantile is the p-quantile of the standard normal distribution, for p
+// strictly between 0 and 1: Acklam's rational approximation, whose relative
+// error is below 1.2e-9. It gives the constants of the estimates above their
+// meaning: -normQuantile(0.10) is how far the best tenth of a normal scatter
+// lies below its mean, in standard deviations.
+func normQuantile(p float64) float64 {
+	const low = 0.02425
+	a := [...]float64{-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00}
+	b := [...]float64{-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01}
+	c := [...]float64{-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00}
+	d := [...]float64{7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00}
+	tail := func(q float64) float64 {
+		return (((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q + c[5]) / ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q + 1)
+	}
+	switch {
+	case p < low:
+		return tail(math.Sqrt(-2 * math.Log(p)))
+	case p > 1-low:
+		return -tail(math.Sqrt(-2 * math.Log(1-p)))
+	}
+	q := p - 0.5
+	r := q * q
+	return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r + a[5]) * q / (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r + 1)
 }
 
 // dayScatter is a robust standard deviation of the day-to-day noise of xs,

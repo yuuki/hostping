@@ -384,7 +384,7 @@ func (t *Telemetry) initInstruments() error {
 		{&t.driftChg, "hostping.path.drift.change_ratio", "", "How far the path's recent idle days read on the worse side of its own reference, as a fraction of the reference, per signal (bandwidth, latency_p50, latency_p99); negative when better; with --drift-tracking"},
 		// Next to the change, so that a change above --drift-th that is not
 		// reported as drifted explains itself.
-		{&t.driftTh, "hostping.path.drift.threshold_ratio", "", "The change_ratio at which the signal of the path is judged drifted: --drift-th, more on a path whose idle days scatter, and for a drifted signal the threshold it drifted at; with --drift-tracking"},
+		{&t.driftTh, "hostping.path.drift.threshold_ratio", "", "The change_ratio at which the signal of the path is judged drifted: --drift-th, or more on a path whose idle days scatter; computed from the path's last 30 idle days with every run; with --drift-tracking"},
 	}
 	intGauges := []instrument[metric.Int64Gauge]{
 		{&t.pathAbn, "hostping.path.abnormal", "", "1 if RNIC→endpoint path is abnormal"},

@@ -172,15 +172,16 @@ type DriftFinding struct {
 	// fraction of Reference: 0.07 is a bandwidth 7% lower, or a latency 7%
 	// higher.
 	Change float64 `json:"change"`
-	// Threshold is the change the signal had to reach to be judged drifted:
-	// --drift-th, or more for a path whose days scatter. It was fixed when
-	// the signal drifted, and the signal stays drifted until at most one of
-	// its recent days still reads worse than the reference by half of it.
+	// Threshold is the change at which the signal is judged drifted:
+	// --drift-th, or more for a path whose days scatter. It is computed
+	// from the path's window with every run. The signal stays drifted until
+	// Change is back inside half of it and at most one of the recent days
+	// still reads worse than the reference by the whole of it.
 	Threshold float64 `json:"threshold"`
 	// WorseDays is how many of the RecentDays daily values behind Recent
-	// read worse than Reference by half of Threshold or more. It says why a
-	// signal whose Change is small is still drifted: the path reads low on
-	// some of its days.
+	// read worse than Reference by Threshold or more. It says why a signal
+	// whose Change is small is still drifted: the path reads low on some of
+	// its days.
 	WorseDays  int `json:"worse_days"`
 	RecentDays int `json:"recent_days"`
 	// Reference and Recent are in the signal's unit: bit/s for bandwidth, ns
@@ -259,8 +260,8 @@ type PathDrift struct {
 type DriftChange struct {
 	Signal DriftSignal
 	Change float64
-	// Threshold is the change the signal has to reach to be judged drifted
-	// (or, for a drifted signal, had to reach): --drift-th, or more for a
-	// path whose days scatter.
+	// Threshold is the change the signal has to reach to be judged drifted:
+	// --drift-th, or more for a path whose days scatter. It is computed
+	// from the path's window with every run, for a drifted signal too.
 	Threshold float64
 }

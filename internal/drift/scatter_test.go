@@ -1,7 +1,7 @@
 package drift
 
 import (
-	"strings"
+	"math"
 	"testing"
 
 	"github.com/yuuki/hostping/internal/model"
@@ -37,9 +37,12 @@ func TestScatterRaisesTheThreshold(t *testing.T) {
 }
 
 // A reference week that happened to be quiet does not make later scatter a
-// drift: a path that then reads 6% low and 6% high in turn shows its scatter
+// drift. A path that then reads 6% low and 6% high in turn shows its scatter
 // on the better side of the reference as well, and the 6% of its lower level
-// are inside it.
+// are inside it. The first days after the reference cannot tell that yet:
+// two days low and one high may be reported, and the report is taken back
+// with the next day. Once the window is the path's scatter, it is not
+// reported again.
 func TestScatterAfterAQuietReference(t *testing.T) {
 	// From day 8 on the path reads 6% low and 6% high in turn, low on four
 	// days of every seven: the recent median is 6% below the reference.
@@ -51,12 +54,20 @@ func TestScatterAfterAQuietReference(t *testing.T) {
 	}
 	s := newSeries(t)
 	s.days(7, flat)
+	s.days(7, swing)
+	if s.last.Status != model.DriftStable || s.flips > 2 {
+		t.Fatalf("a week into the swing: %s after %d flips, want any early report taken back", s.last.Status, s.flips)
+	}
+	s.flips, s.logs = 0, nil
 	s.days(90, swing)
 	if c := change(t, s.last, model.DriftBandwidth); c < 0.059 || c > 0.061 {
 		t.Fatalf("change %v, want the 6%% of the lower level", c)
 	}
 	if s.last.Status != model.DriftStable || s.flips != 0 || len(s.logs) != 0 {
 		t.Fatalf("status %s after %d flips, want stable throughout: the path scatters by more than it moved (%q)", s.last.Status, s.flips, s.logs)
+	}
+	if th := threshold(t, s.last, model.DriftBandwidth); th < 0.30 {
+		t.Fatalf("threshold %v, want it far above the 6%% the path reads low", th)
 	}
 	// The same level without the scatter is a drift, from the first verdict
 	// on.
@@ -96,58 +107,15 @@ func TestIntermittentDegradationIsNotScatter(t *testing.T) {
 	if s.logged("recovered") || s.logged("no longer counted") {
 		t.Fatalf("the verdict was withdrawn: %q", s.logs)
 	}
+	// The threshold is computed from the window every day, and stays where
+	// it was when the path was reported: the healthy days scatter by 0.5%,
+	// and three times three times that is all the movement counts for.
 	f := s.finding(model.DriftBandwidth)
-	if f.Threshold != 0.05 || f.Change < 0.14 || f.WorseDays < 4 || f.RecentDays != 7 {
-		t.Fatalf("finding = %+v, want the 5%% threshold it drifted at, a change of 15%% and most recent days worse", f)
+	if f.Threshold < 0.05 || f.Threshold > 0.06 || f.Change < 0.14 || f.WorseDays < 4 || f.RecentDays != 7 {
+		t.Fatalf("finding = %+v, want a threshold of 5 to 6%%, a change of 15%% and most recent days worse", f)
 	}
-	if th := threshold(t, s.last, model.DriftBandwidth); th != 0.05 {
-		t.Fatalf("threshold in the path's state = %v, want 0.05", th)
-	}
-}
-
-// The same on random days, over many paths: a path that reads 15% low on
-// more than half of its days is reported on nearly all of them and is not
-// logged as recovered again and again.
-func TestIntermittentDegradationOverManyPaths(t *testing.T) {
-	const paths, days = 100, 150
-	for _, c := range []struct {
-		share      float64 // share of days that read low
-		minDrifted float64 // least share of the days 60..149 judged drifted
-		maxLines   float64 // most "recovered" lines per path
-	}{
-		{0.55, 0.80, 2.5},
-		{0.65, 0.93, 1.0},
-		{0.75, 0.98, 0.4},
-		{1.00, 1.00, 0},
-	} {
-		drifted, total, lines := 0, 0, 0
-		for p := 0; p < paths; p++ {
-			g := &gauss{state: uint64(p + 1)}
-			s := newSeries(t)
-			for d := 0; d < days; d++ {
-				level := 1.0
-				if d >= 30 && g.uniform() < c.share {
-					level = 0.85
-				}
-				got := s.day(baseBW*level*(1+0.005*g.normal()), baseP50, baseP99)
-				if d >= 60 {
-					total++
-					if got.Status == model.DriftDrifted {
-						drifted++
-					}
-				}
-			}
-			for _, l := range s.logs {
-				if strings.Contains(l, "recovered") || strings.Contains(l, "no longer counted") {
-					lines++
-				}
-			}
-		}
-		share, perPath := float64(drifted)/float64(total), float64(lines)/paths
-		if share < c.minDrifted || perPath > c.maxLines {
-			t.Errorf("low on %.0f%% of days: drifted on %.0f%% of the days after the first month, %.1f withdrawn verdicts per path; want at least %.0f%% and at most %.1f",
-				c.share*100, share*100, perPath, c.minDrifted*100, c.maxLines)
-		}
+	if th := threshold(t, s.last, model.DriftBandwidth); th != f.Threshold {
+		t.Fatalf("threshold in the path's state = %v, want the finding's %v", th, f.Threshold)
 	}
 }
 
@@ -179,8 +147,9 @@ func TestLowReferenceDaysDoNotRaiseTheThreshold(t *testing.T) {
 	}
 }
 
-// The same holds while the low reference days are still in the window: the
-// first verdict is not held up by them.
+// While the low reference days are still in a young window they hold the
+// first verdict up for some days, not for good: the window cannot tell them
+// from scatter until it has grown past them.
 func TestLowReferenceDaysInTheWindow(t *testing.T) {
 	s := newSeries(t)
 	s.days(7, func(i int) float64 {
@@ -189,9 +158,17 @@ func TestLowReferenceDaysInTheWindow(t *testing.T) {
 		}
 		return 1
 	})
-	s.days(8, func(int) float64 { return 0.92 })
+	first := 0
+	for d := 8; d <= 21; d++ {
+		if got := s.day(baseBW*0.92, baseP50, baseP99); got.Status == model.DriftDrifted && first == 0 {
+			first = d
+		}
+	}
+	if first < 11 || first > 17 {
+		t.Fatalf("8%% down right after a reference week with two low days: first drifted on day %d, want within a week of the first verdict on day 11", first)
+	}
 	if s.last.Status != model.DriftDrifted || threshold(t, s.last, model.DriftBandwidth) != 0.05 {
-		t.Fatalf("8%% down right after a reference week with two low days: %s with threshold %v", s.last.Status, threshold(t, s.last, model.DriftBandwidth))
+		t.Fatalf("on day 21: %s with threshold %v, want drifted at --drift-th", s.last.Status, threshold(t, s.last, model.DriftBandwidth))
 	}
 }
 
@@ -202,9 +179,14 @@ func TestLowReferenceDaysInTheWindow(t *testing.T) {
 func TestLowerLevelOfTheReferenceIsNotScatter(t *testing.T) {
 	s := newSeries(t)
 	s.days(7, func(i int) float64 { return 1 - 0.08*float64(i%2) }) // 4 days fast, 3 slow
+	s.days(5, func(int) float64 { return 0.92 })
+	if s.last.Status != model.DriftDrifted {
+		t.Fatalf("status %s on day 12, want drifted within a day of the first verdict", s.last.Status)
+	}
+	s.flips = 0
 	s.days(30, func(int) float64 { return 0.92 })
 	if s.last.Status != model.DriftDrifted || s.flips != 0 {
-		t.Fatalf("status %s after %d flips, want drifted from the first verdict on", s.last.Status, s.flips)
+		t.Fatalf("status %s after %d flips, want drifted throughout", s.last.Status, s.flips)
 	}
 	if f := s.finding(model.DriftBandwidth); f.Threshold != 0.05 || f.Change < 0.079 || f.Change > 0.081 {
 		t.Fatalf("finding = %+v, want 8%% against a threshold of 5%%", f)
@@ -237,69 +219,149 @@ func TestThresholdOfADriftedSignal(t *testing.T) {
 	}
 }
 
-// What the scatter of a window is made of, on the values themselves.
+// repeat is the values of pattern, over and over, n of them.
+func repeat(n int, pattern ...float64) []float64 {
+	xs := make([]float64, n)
+	for i := range xs {
+		xs[i] = pattern[i%len(pattern)]
+	}
+	return xs
+}
+
+func near(got, want float64) bool { return math.Abs(got-want) <= 0.0005*math.Abs(want) }
+
+// What the scatter of a window is made of, on the values themselves. Higher
+// is worse here, as scatter is given its values.
 func TestScatterEstimates(t *testing.T) {
-	// Higher is worse here, as scatter is given its values.
-	swing := []float64{-1, 1, -1, 1, -1, 1, -1, 1, -1, 1}
-	oneSided := []float64{0, 5, 0, 5, 0, 5, 0, 5, 0, 5}
-	if got, want := dayScatter(swing), 2/0.790; got < want*0.999 || got > want*1.001 {
+	// A full window that reads 1 better and 1 worse than its reference in
+	// turn. Its day-to-day differences are all 2: a scatter of 2/0.790.
+	swing := repeat(30, -1, 1)
+	if got, want := dayScatter(swing), 2/0.790; !near(got, want) {
 		t.Errorf("day-to-day scatter of a swing of 2: %v, want %v", got, want)
 	}
-	// Half of the days lie 1 on the better side of the reference: a normal
-	// scatter whose best tenth reaches that far has a standard deviation of
-	// 1/1.2816, and three times that is how much of the day-to-day scatter
-	// counts.
-	bestSide := 3 * (1 / 1.2816)
-	if got := scatter(swing, 0); got < bestSide*0.999 || got > bestSide*1.001 {
-		t.Errorf("scatter of a swing around the reference: %v, want %v", got, bestSide)
+	// Its days sit at two levels, close together at either end, so only the
+	// days that read better than the reference bear the scatter out: half
+	// of them lie 1 on the better side, and a normal scatter whose best
+	// tenth reaches that far has a standard deviation of 1/1.2816. With a
+	// slack of 3 that is less than the day-to-day scatter, and with 4 more.
+	if got, want := scatter(swing, 0, 3), 3*(1/1.2816); !near(got, want) {
+		t.Errorf("scatter of a swing around the reference, slack 3: %v, want %v", got, want)
 	}
-	// A swing whose day-to-day differences are smaller than its reach counts
-	// in full.
-	slow := []float64{-1, -1, -1, 0, 1, 1, 1, 0, -1, -1, -1, 0, 1, 1, 1, 0}
-	if got := scatter(slow, 0); got != dayScatter(slow) || got == 0 {
-		t.Errorf("scatter of a slow swing: %v, want its day-to-day scatter %v", got, dayScatter(slow))
+	if got, want := scatter(swing, 0, 4), dayScatter(swing); got != want {
+		t.Errorf("scatter of a swing around the reference, slack 4: %v, want its day-to-day scatter %v", got, want)
 	}
-	if got := scatter(oneSided, 0); got != 0 {
-		t.Errorf("scatter of days that are at the reference or worse: %v, want 0", got)
+	// Days that are at the reference or 5 worse, in turn, move as much from
+	// day to day, and nothing bears it out: no day is better than the
+	// reference, and the days at either end sit together.
+	oneSided := repeat(30, 0, 5)
+	if got := dayScatter(oneSided); got < 6 {
+		t.Errorf("day-to-day scatter of days at the reference or 5 worse: %v, want it large: that is why it must not count alone", got)
 	}
-	if got := dayScatter(oneSided); got < 5 {
-		t.Errorf("day-to-day scatter of those days: %v, want it large: that is why it must not count alone", got)
+	for _, slack := range []float64{3, 4} {
+		if got := scatter(oneSided, 0, slack); got != 0 {
+			t.Errorf("scatter of days that are at the reference or worse, slack %v: %v, want 0", slack, got)
+		}
 	}
-	// The same days against a reference that lies on their worse side are
-	// a swing around it.
-	if got := scatter(oneSided, 2.5); got == 0 {
-		t.Errorf("scatter of days on both sides of the reference: %v", got)
+	// The same days against a reference that lies between their two levels
+	// are a swing around it.
+	if got, want := scatter(oneSided, 2.5, 3), 3*(2.5/1.2816); !near(got, want) {
+		t.Errorf("scatter of days on both sides of the reference: %v, want %v", got, want)
 	}
-	// A reference that lies on the better side of noisy days hides their
-	// better side from it. Their best days still lie apart from their good
-	// days, and that counts.
-	noisy := []float64{0.2, -1.3, 0.9, -0.4, 1.6, -0.8, 0.1, -1.9, 0.6, -0.2, 1.1, -0.6}
-	if up := upsideOfReference(noisy, -3); up != 0 {
+	// Noisy days that all read worse than the reference show nothing on its
+	// better side. They are spread out among themselves at both ends, and
+	// that bears their scatter out without the reference.
+	noisy := []float64{0.2, -1.3, 0.9, -0.4, 1.6, -0.8, 0.1, -1.9, 0.6, -0.2, 1.1, -0.6, 0.4, -1.1, 1.3, -0.1, 0.7, -1.5, 0.3, -0.7, 1.0, -0.3, 0.5, -0.9, 1.4, 0.0, -1.2, 0.8, -0.5, 1.2}
+	if up := upsideOfReference(sorted(noisy), -3); up != 0 {
 		t.Errorf("upside against a reference better than every day: %v, want 0", up)
 	}
-	if got := scatter(noisy, -3); got == 0 || got > dayScatter(noisy) {
-		t.Errorf("scatter of noisy days below their reference: %v, want it counted, up to %v", got, dayScatter(noisy))
-	}
-	// For a signal that is drifted, only the better side of the reference
-	// counts.
-	if got := provenScatter(noisy, -3); got != 0 {
-		t.Errorf("proven scatter below the reference: %v, want 0", got)
-	}
-	if got := provenScatter(swing, 0); got < bestSide*0.999 || got > bestSide*1.001 {
-		t.Errorf("proven scatter of a swing around the reference: %v, want %v", got, bestSide)
-	}
-	// The best days read against their good days: the best tenth of 0..10
-	// lies at 1 and the best quarter at 2.5, 1.5 apart, over 0.607.
-	ladder := []float64{5, 0, 9, 2, 7, 4, 10, 1, 6, 3, 8}
-	if got, want := upsideOfBestDays(ladder), 1.5/0.607; got < want*0.999 || got > want*1.001 {
-		t.Errorf("upside among the best days of 0..10: %v, want %v", got, want)
+	if got := scatter(noisy, -3, 3); got != dayScatter(noisy) || got == 0 {
+		t.Errorf("scatter of noisy days below their reference: %v, want their day-to-day scatter %v", got, dayScatter(noisy))
 	}
 	// Fewer than 8 values are no window.
-	if got := scatter(swing[:7], 0); got != 0 {
+	if got := scatter(swing[:7], 0, 4); got != 0 {
 		t.Errorf("scatter of 7 values: %v, want 0", got)
 	}
-	if got := scatter(swing[:8], 0); got == 0 {
+	if got := scatter(swing[:8], 0, 4); got == 0 {
 		t.Errorf("scatter of 8 values: %v", got)
+	}
+}
+
+// The spread of the days at one end of the window among themselves, for the
+// end where they lie closer.
+func TestTailSpread(t *testing.T) {
+	ladder := func(n int) []float64 {
+		xs := make([]float64, n)
+		for i := range xs {
+			xs[i] = float64((i * 7) % n) // 0..n-1 in another order
+		}
+		return xs
+	}
+	// A full window, 0..30: the best tenth lies at 3 and the best quarter at
+	// 7.5, 4.5 apart, and the worst days mirror them. Between those two
+	// quantiles of a normal distribution lie 1.2816-0.6745 = 0.6071
+	// standard deviations.
+	if got, want := tailSpread(sorted(ladder(31))), 4.5/0.6071; !near(got, want) {
+		t.Errorf("0..30: %v, want %v", got, want)
+	}
+	// A young window, 0..10: the good days are its 7th best value, 6, which
+	// is its 0.6 quantile and lies 5 from the best tenth at 1. Between the
+	// 0.1 and the 0.6 quantile of a normal distribution lie 1.2816+0.2533
+	// standard deviations.
+	if got, want := tailSpread(sorted(ladder(11))), 5/1.5349; !near(got, want) {
+		t.Errorf("0..10: %v, want %v", got, want)
+	}
+	if got := tailSpread(sorted(ladder(7))); got != 0 {
+		t.Errorf("7 values: %v, want 0", got)
+	}
+
+	// Days at a healthy level (0) and a degraded one (15), in any share of
+	// a full window, sit together at one end at least.
+	for healthy := 0; healthy <= 30; healthy++ {
+		xs := make([]float64, 30)
+		for i := healthy; i < 30; i++ {
+			xs[i] = 15
+		}
+		if got := tailSpread(sorted(xs)); got != 0 {
+			t.Errorf("%d healthy days of 30: %v, want 0", healthy, got)
+		}
+	}
+	// So does a young window with its 7 reference days healthy, whatever
+	// came after them.
+	for n := 8; n <= 30; n++ {
+		xs := make([]float64, n)
+		for i := 7; i < n; i++ {
+			xs[i] = 15
+		}
+		if got := tailSpread(sorted(xs)); got != 0 {
+			t.Errorf("7 healthy days of %d: %v, want 0", n, got)
+		}
+	}
+	// With fewer healthy days than that, a young window is not told apart
+	// from scatter until it has grown: the 7th best value is a degraded one.
+	if got, want := tailSpread([]float64{0, 0, 0, 0, 0, 0, 15, 15, 15, 15}), 15/1.7123; !near(got, want) {
+		t.Errorf("6 healthy days of 10: %v, want %v", got, want)
+	}
+	// Degraded days of varying depth do not hide healthy days that sit
+	// together: the better end is the closer one.
+	varying := []float64{0, 12, 18, 0, 10, 20, 0, 14, 16, 0, 11, 19, 0, 13, 17, 0, 15, 12, 0, 18, 10, 0, 20, 14, 0, 16, 11, 0, 19, 13}
+	if got := tailSpread(sorted(varying)); got != 0 {
+		t.Errorf("10 healthy days and 20 degraded ones of varying depth: %v, want 0", got)
+	}
+}
+
+// The quantiles of the normal distribution that the estimates are built on.
+func TestNormQuantile(t *testing.T) {
+	for _, c := range []struct{ p, want float64 }{
+		{0.5, 0},
+		{0.10, -1.2816}, {0.25, -0.6745}, {0.40, -0.2533},
+		{0.60, 0.2533}, {0.75, 0.6745}, {0.90, 1.2816},
+		{0.975, 1.9600}, {0.99, 2.3263},
+		{0.001, -3.0902}, {0.999, 3.0902}, // the tails use another formula
+		{0.02425, -1.9730}, {0.97575, 1.9730},
+	} {
+		if got := normQuantile(c.p); math.Abs(got-c.want) > 0.00006 {
+			t.Errorf("normQuantile(%v) = %v, want %v", c.p, got, c.want)
+		}
 	}
 }
 

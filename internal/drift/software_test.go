@@ -158,7 +158,7 @@ func TestSoftwareChanges(t *testing.T) {
 		"hostping changed from 0.2.5 to 0.2.6",
 		"firmware of 0000:17:00.0 changed from 28.39.1002 to 28.41.1000",
 		"drifted: rnic0->gpu0 bandwidth 184.00 Gb/s against its reference 200.00 Gb/s (-8.0%, threshold 5.0%; reference 2026-03-01..2026-03-07, recent ",
-		"4 of 7 recent days worse by half the threshold), shape step on 2026-03-17, temperature unknown (rnic0: no_sensor); 2026-03-02 kernel 6.8.0-41-generic -> 6.8.0-45-generic; 2026-03-17 kernel 6.8.0-45-generic -> 6.8.0-48-generic; 2026-03-17 hostping 0.2.5 -> 0.2.6; 2026-03-17 firmware 28.39.1002 -> 28.41.1000 (1 RNICs)",
+		"4 of 7 recent days worse by the threshold), shape step on 2026-03-17, temperature unknown (rnic0: no_sensor); 2026-03-02 kernel 6.8.0-41-generic -> 6.8.0-45-generic; 2026-03-17 kernel 6.8.0-45-generic -> 6.8.0-48-generic; 2026-03-17 hostping 0.2.5 -> 0.2.6; 2026-03-17 firmware 28.39.1002 -> 28.41.1000 (1 RNICs)",
 	} {
 		if !strings.Contains(line, sub) {
 			t.Errorf("log %q lacks %q", line, sub)
