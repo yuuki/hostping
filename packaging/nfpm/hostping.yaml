@@ -92,6 +92,14 @@ contents:
     dst: /usr/share/doc/hostping/docs/architecture.svg
     file_info:
       mode: 0644
+  - src: docs/architecture-detail.svg
+    dst: /usr/share/doc/hostping/docs/architecture-detail.svg
+    file_info:
+      mode: 0644
+  # design.md can also be opened from the original flat directory.
+  - src: docs/architecture-detail.svg
+    dst: /usr/share/doc/hostping/architecture-detail.svg
+    type: symlink
   - src: docs/operations.md
     dst: /usr/share/doc/hostping/operations.md
     file_info:

@@ -29,6 +29,8 @@ paths and links, and which diagnoses it reports. For running the daemon see
 
 ## Architecture
 
+![The daemon selects a loopback sweep, checks RNIC pairs and diagnoses suspect links. Busy runs publish immediately. Idle runs wait for a confirmation poll.](architecture-detail.svg)
+
 One agent runs on each server. The [hardware monitor](#triggers) watches
 RNIC throughput, PFC pauses, drops and GPU activity. It also collects PCIe
 and bus utilization where available. An idle host gets a full set of
@@ -40,10 +42,17 @@ NUMA node, or from a GPU back to that GPU over GPUDirect RDMA. A separate
 [mutual probe](#mutual-probe) checks reachability between RNICs on the same
 rail, or across rails with `--mutual-scope=host`.
 
-The analyzer compares idle paths with [baselines](#baselines) scaled from
-Fig. 4 or measured on a healthy host. Under load it compares sibling paths.
-It rechecks suspect results and uses Algorithm 1 to identify the links
-that explain them. See [metrics and reports](metrics.md) for the output.
+The engine rechecks suspect measurements. For bandwidth, the analyzer
+compares unloaded RNICs with [baselines](#baselines) scaled from Fig. 4
+or measured on a healthy host. For loaded RNICs it compares
+[sibling paths](#sibling-median). Algorithm 1 uses the path verdicts to
+[localize suspect links](#link-localization).
+
+The daemon publishes busy-mode reports immediately. It holds idle-mode
+reports until a [clean poll](#triggers) confirms the host is still idle.
+If the host is busy or its idle state is unknown, the daemon discards the
+report and rolls back the run's streak updates. The monitor continues to
+export [poll metrics](metrics.md#metrics) independently of these reports.
 
 | Piece | Language | Role |
 | --- | --- | --- |

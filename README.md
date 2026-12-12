@@ -16,6 +16,8 @@ inter-socket bus, hostping can identify that component in a JSON report.
 
 ![A hardware monitor triggers loopback and RNIC-to-RNIC probes. The analyzer turns the results into JSON reports and OpenTelemetry metrics.](docs/architecture.svg)
 
+[Follow a live run through the daemon](docs/design.md#architecture)
+
 ## Try it without RDMA hardware
 
 [Install a Linux package](docs/operations.md#install) or

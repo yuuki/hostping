@@ -24,7 +24,7 @@ hostping-X.Y.Z/
   hostpingctl
   libhostping_probe.so
   LICENSE  NOTICE  PATENTS.md  README.md
-  docs/architecture.svg
+  docs/architecture.svg  docs/architecture-detail.svg
   docs/operations.md  docs/design.md  docs/metrics.md  docs/runbook.md
   contrib/systemd/hostping.service
   contrib/systemd/hostping.default
@@ -40,8 +40,9 @@ The `.deb` and `.rpm` contain:
   (`$ORIGIN` resolves through them)
 - the systemd unit, with `ExecStart` rewritten to that directory
 - `/etc/default/hostping` as a config file
-- the guides in `/usr/share/doc/hostping/`, with links under `docs/` next
-  to `architecture.svg` so the README can use the same paths as the tarball
+- the guides in `/usr/share/doc/hostping/`, with both architecture diagrams
+  and links to the guides under `docs/`. The detailed diagram is also linked
+  beside `design.md` in the original directory.
 
 They depend on `libibverbs1 (>= 32)` / `libibverbs >= 32` and glibc 2.28. The
 package scripts reload systemd. They never enable, start or restart the

@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="1002" viewBox="0 0 1040 1002" role="img" aria-labelledby="title desc">
+  <title id="title">How the hostping daemon measures and reports a live host</title>
+  <desc id="desc">Topology, hardware counters and trigger rules guide the engine. It selects a full idle sweep or a reduced busy sweep and checks RNIC pairs. The analyzer classifies paths and localizes suspect links. Busy reports go straight to the outputs. Idle reports wait for a clean poll and are discarded if the host is busy or its idle state is unknown.</desc>
+  <defs>
+    <style>
+      text { font: 19px Arial, sans-serif; text-anchor: middle; fill: #33465f }
+      .title { font-weight: bold; font-size: 23px; fill: #102947 }
+      .zone { font-size: 17px; font-weight: bold; letter-spacing: 1.8px; text-anchor: start; fill: #23538c }
+      .note { font-size: 17px; text-anchor: end }
+      .control { fill: #fff; stroke: #769cd0; stroke-width: 1.6 }
+      .data { fill: #fff; stroke: #52958b; stroke-width: 1.6 }
+      .result { fill: #f4f0ff; stroke: #ad99d5; stroke-width: 1.6 }
+      .blue, .green, .purple, .amber { fill: none; stroke-width: 2.6; stroke-linejoin: round }
+      .blue { stroke: #3069ae; marker-end: url(#b) }
+      .green { stroke: #087569; marker-end: url(#g) }
+      .purple { stroke: #7356ad; marker-end: url(#p) }
+      .amber { stroke: #a7551f; marker-end: url(#a) }
+    </style>
+    <marker id="b" markerWidth="5" markerHeight="6" refX="4" refY="3" orient="auto">
+      <path d="M0 0 5 3 0 6Z" fill="#3069ae"/>
+    </marker>
+    <marker id="g" markerWidth="5" markerHeight="6" refX="4" refY="3" orient="auto">
+      <path d="M0 0 5 3 0 6Z" fill="#087569"/>
+    </marker>
+    <marker id="p" markerWidth="5" markerHeight="6" refX="4" refY="3" orient="auto">
+      <path d="M0 0 5 3 0 6Z" fill="#7356ad"/>
+    </marker>
+    <marker id="a" markerWidth="5" markerHeight="6" refX="4" refY="3" orient="auto">
+      <path d="M0 0 5 3 0 6Z" fill="#a7551f"/>
+    </marker>
+  </defs>
+  <rect width="1040" height="1002" rx="16" fill="#f6f9fc"/>
+
+  <!-- Live inputs. The graph persists across monitor polls. -->
+  <rect x="16" y="16" width="1008" height="182" rx="15" fill="#e3efff"/>
+  <text class="zone" x="36" y="50">HOSTPING DAEMON</text>
+  <text class="note" x="1004" y="50">One process per server</text>
+  <rect class="control" x="36" y="69" width="286" height="108" rx="10"/>
+  <text class="title" x="179" y="102">Topology discovery</text>
+  <text x="179" y="133">PCIe tree, NUMA nodes,</text>
+  <text x="179" y="158">RNICs and GPUs</text>
+  <path class="blue" d="M322 123H371"/>
+  <rect class="control" x="377" y="69" width="286" height="108" rx="10"/>
+  <text class="title" x="520" y="102">Hardware monitor</text>
+  <text x="520" y="133">RNIC counters, CPU load</text>
+  <text x="520" y="158">and GPU activity</text>
+  <path class="blue" d="M663 123H712"/>
+  <rect class="control" x="718" y="69" width="286" height="108" rx="10"/>
+  <text class="title" x="861" y="102">Run triggers</text>
+  <text x="861" y="133">Timers, pauses, drops</text>
+  <text x="861" y="158">and mutual alarms</text>
+
+  <!-- One loopback sweep per run, plus reachability evidence. -->
+  <rect x="16" y="244" width="1008" height="212" rx="15" fill="#e1f3ef"/>
+  <path class="blue" d="M179 177V238"/>
+  <path class="blue" d="M520 177V238"/>
+  <path class="blue" d="M861 177V238"/>
+  <text class="zone" x="36" y="278" style="fill:#07685e">PROBE ENGINE</text>
+  <text class="note" x="1004" y="278">Go selects paths and calls Zig through the C ABI.</text>
+  <rect class="data" x="36" y="297" width="627" height="139" rx="10"/>
+  <text class="title" x="350" y="331">RDMA loopback · latency and bandwidth</text>
+  <path d="M350 345V422" stroke="#a7cec7" stroke-width="2"/>
+  <text x="193" y="367" style="fill:#07685e;font-weight:bold">Idle sweep</text>
+  <text x="193" y="395">Each RNIC to all eligible</text>
+  <text x="193" y="419">memory and GPU endpoints</text>
+  <text x="506" y="367" style="fill:#07685e;font-weight:bold">Busy sweep</text>
+  <text x="506" y="395">All memory nodes and</text>
+  <text x="506" y="419">affinitive GPUs only</text>
+  <rect class="data" x="718" y="297" width="286" height="139" rx="10"/>
+  <text class="title" x="861" y="331">Mutual probe</text>
+  <text x="861" y="367" style="fill:#07685e;font-weight:bold">RNIC ↔ RNIC</text>
+  <text x="861" y="395">Reachability and timeouts</text>
+  <text x="861" y="419">on eligible pairs</text>
+
+  <!-- The engine supplies measurements and rechecks to the analyzer. -->
+  <rect x="16" y="502" width="1008" height="182" rx="15" fill="#e3efff"/>
+  <path class="green" d="M350 436V496"/>
+  <path class="green" d="M861 436V496"/>
+  <text x="520" y="486">Samples and rechecks</text>
+  <text class="zone" x="36" y="536">ANALYZER</text>
+  <text class="note" x="1004" y="536">The analyzer combines probe results with topology and host load.</text>
+  <rect class="control" x="36" y="555" width="286" height="108" rx="10"/>
+  <text class="title" x="179" y="588">Classify paths</text>
+  <text x="179" y="619">Baselines or sibling paths</text>
+  <text x="179" y="644">based on RNIC load</text>
+  <path class="blue" d="M322 609H371"/>
+  <rect class="control" x="377" y="555" width="286" height="108" rx="10"/>
+  <text class="title" x="520" y="588">Localize links</text>
+  <text x="520" y="619">PCIe, memory channels</text>
+  <text x="520" y="644">and inter-socket buses</text>
+  <path class="blue" d="M663 609H712"/>
+  <rect class="control" x="718" y="555" width="286" height="108" rx="10"/>
+  <text class="title" x="861" y="588">Diagnose</text>
+  <text x="861" y="619">Cause codes, confidence</text>
+  <text x="861" y="644">and supporting evidence</text>
+
+  <!-- Only idle-mode reports need confirmation on a later poll. -->
+  <path class="purple" d="M861 663V769"/>
+  <path class="purple" d="M861 713H520V769"/>
+  <circle cx="861" cy="713" r="4.5" fill="#7356ad"/>
+  <text x="607" y="748" style="fill:#533986;font-weight:bold">Idle run</text>
+  <text x="944" y="748" style="fill:#533986;font-weight:bold">Busy run</text>
+  <text class="zone" x="36" y="748" style="fill:#533986">REPORT DECISION</text>
+  <rect x="36" y="775" width="257" height="110" rx="10" fill="#fff4e9" stroke="#cc8a54" stroke-width="1.6"/>
+  <text class="title" x="164" y="810">Discard</text>
+  <text x="164" y="841">Roll back streaks</text>
+  <text x="164" y="866">and log the reason</text>
+  <rect class="result" x="397" y="775" width="246" height="110" rx="10"/>
+  <text class="title" x="520" y="810">Still idle?</text>
+  <text x="520" y="841">Check the first clean</text>
+  <text x="520" y="866">poll after the run</text>
+  <path class="amber" d="M397 837H299"/>
+  <text x="345" y="820" style="fill:#924312;font-weight:bold">No</text>
+  <text x="345" y="860" style="fill:#924312;font-size:16px">or unknown</text>
+  <path class="purple" d="M643 837H712"/>
+  <text x="680" y="820" style="fill:#533986;font-weight:bold">Yes</text>
+  <rect class="result" x="718" y="775" width="286" height="110" rx="10"/>
+  <text class="title" x="861" y="810">Publish</text>
+  <text x="861" y="841">Record report metrics</text>
+  <text x="861" y="866">and write the report</text>
+  <path class="purple" d="M861 885V919"/>
+  <rect class="result" x="36" y="925" width="968" height="58" rx="11"/>
+  <text x="520" y="961" style="fill:#533986;font-size:21px;font-weight:bold">JSON to stdout or file  ·  Prometheus metrics  ·  Optional OTLP export</text>
+</svg>
