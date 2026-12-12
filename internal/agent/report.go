@@ -66,7 +66,7 @@ func newReporter(cfg config.Config, stdout io.Writer, build buildinfo.Info) (*re
 }
 
 func openReportFile(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, reportFileMode)
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, reportFileMode) //nolint:gosec // G302: reportFileMode (0640) is chosen on purpose: the owner and the group, not every user
 }
 
 // emit writes rep to every output. A failed write is logged and returned; the

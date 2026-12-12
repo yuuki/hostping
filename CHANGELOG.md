@@ -14,6 +14,11 @@ becomes the notes of its GitHub Release (see
   which fixes `encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`
   and `net/http`, and with Zig 0.17.1. Source builds need Go 1.27.5 and
   Zig 0.17.1 (see `mise.toml`).
+- Update Go module dependencies: OpenTelemetry Go v1.48.0 (Prometheus
+  exporter v0.70.0), `google.golang.org/grpc` v1.86.0, `golang.org/x/crypto`
+  v0.61.0 and `golang.org/x/sys` v0.51.0. The development tools pinned in the
+  `Makefile` move to golangci-lint v2.16.0, govulncheck v1.11.0, zizmor
+  1.33.1 and gh-actions-lock v0.5.1.
 - The README now starts with a simulated diagnosis. Installation and live
   checks are in the [operations guide](docs/operations.md), and the
   [design guide](docs/design.md) lists known limitations.
