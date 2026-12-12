@@ -24,6 +24,7 @@ hostping-X.Y.Z/
   hostpingctl
   libhostping_probe.so
   LICENSE  NOTICE  PATENTS.md  README.md
+  docs/architecture.svg
   docs/operations.md  docs/design.md  docs/metrics.md  docs/runbook.md
   contrib/systemd/hostping.service
   contrib/systemd/hostping.default
@@ -39,7 +40,8 @@ The `.deb` and `.rpm` contain:
   (`$ORIGIN` resolves through them)
 - the systemd unit, with `ExecStart` rewritten to that directory
 - `/etc/default/hostping` as a config file
-- the docs in `/usr/share/doc/hostping/`
+- the guides in `/usr/share/doc/hostping/`, with links under `docs/` next
+  to `architecture.svg` so the README can use the same paths as the tarball
 
 They depend on `libibverbs1 (>= 32)` / `libibverbs >= 32` and glibc 2.28. The
 package scripts reload systemd. They never enable, start or restart the
@@ -127,8 +129,8 @@ To check by hand in the container: `objdump -T bin/linux-amd64/<file> | grep -o
    is on `main`.
 2. On `main`, move the `[Unreleased]` entries of
    [CHANGELOG.md](../CHANGELOG.md) under a new `## [X.Y.Z] - YYYY-MM-DD`
-   heading, update the version in the README's install example, and merge
-   that. The workflow fails without a section for the tag's version.
+   heading. Update the version in the [install guide](operations.md#install)
+   and merge the changes. The workflow requires a section for the tag's version.
 3. Tag it and push the tag:
 
    ```bash

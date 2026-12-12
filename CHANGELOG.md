@@ -8,6 +8,12 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Changed
+
+- The README now starts with a simulated diagnosis. Installation and live
+  checks are in the [operations guide](docs/operations.md), and the
+  [design guide](docs/design.md) lists known limitations.
+
 ### Fixed
 
 - The help of `--metrics-verb-durations`, `docs/metrics.md`,
