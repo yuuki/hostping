@@ -8,6 +8,8 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-12
+
 ### Changed
 
 - The binaries are built with Go 1.27.5, the 2026-12-08 security release,
