@@ -36,7 +36,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       # cgo links internal/zigprobe and the commands against the probe
       # library and libibverbs even to type-check them.
@@ -81,7 +81,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       # The Zig probe library and the cgo package internal/zigprobe link
       # against libibverbs on Linux.
@@ -172,7 +172,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Install libibverbs
         run: |

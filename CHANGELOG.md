@@ -10,6 +10,10 @@ becomes the notes of its GitHub Release (see
 
 ### Changed
 
+- The binaries are built with Go 1.27.5, the 2026-12-08 security release,
+  which fixes `encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`
+  and `net/http`, and with Zig 0.17.1. Source builds need Go 1.27.5 and
+  Zig 0.17.1 (see `mise.toml`).
 - The README now starts with a simulated diagnosis. Installation and live
   checks are in the [operations guide](docs/operations.md), and the
   [design guide](docs/design.md) lists known limitations.
