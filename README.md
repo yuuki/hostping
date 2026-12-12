@@ -12,11 +12,7 @@ and bandwidth between each RDMA network interface (RNIC) and host or GPU
 memory. When several slow paths share a PCIe link, memory channel or
 inter-socket bus, hostping can identify that component in a JSON report.
 
-## Architecture
-
-![A hardware monitor triggers loopback and RNIC-to-RNIC probes. The analyzer turns the results into JSON reports and OpenTelemetry metrics.](docs/architecture.svg)
-
-[Follow a live run through the daemon](docs/design.md#architecture)
+![In a simulation, rnic0 reaches only 67 Gb/s to both GPU and host memory, compared with 197 Gb/s on rnic1. hostping flags the PCIe link shared by the slow paths.](docs/architecture.svg)
 
 ## Try it without RDMA hardware
 
@@ -25,7 +21,8 @@ inter-socket bus, hostping can identify that component in a JSON report.
 special privileges. Linux binaries still load `libibverbs.so.1`.
 
 Run these commands with the installed CLI, or use `./bin/hostpingctl`
-after a source build. The second run injects a PCIe fault on `rnic0`.
+after a source build. The second run simulates the fault shown above
+on the PCIe link to `rnic0`.
 
 ```sh
 hostpingctl diagnose --sim
@@ -42,7 +39,7 @@ before starting the daemon.
 - [Operations](docs/operations.md) covers requirements, installation, systemd and calibration.
 - [Metrics and reports](docs/metrics.md) describes JSON output, Prometheus and OTLP.
 - [Runbook](docs/runbook.md) explains diagnosis codes and alerts.
-- [Design](docs/design.md) covers probes, classification and [known limitations](docs/design.md#known-limitations).
+- [Design](docs/design.md) covers the [architecture](docs/design.md#architecture), probes, classification and [known limitations](docs/design.md#known-limitations).
 - [Building](docs/building.md) and [releasing](docs/releasing.md) cover the development workflow.
 
 hostping is pre-1.0. Check the [changelog](CHANGELOG.md) for changes to

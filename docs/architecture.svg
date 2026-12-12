@@ -1,63 +1,100 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="408" viewBox="0 0 960 408" role="img" aria-labelledby="title desc">
-  <title id="title">hostping architecture on one RDMA server</title>
-  <desc id="desc">The hardware monitor triggers the engine, which calls Zig probes for memory or GPU loopback and RNIC-to-RNIC reachability. The analyzer localizes bottlenecks. The agent exports JSON reports and OpenTelemetry metrics.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="352" viewBox="0 0 960 352" role="img" aria-labelledby="title desc">
+  <title id="title">How hostping finds a bottleneck inside an RDMA server</title>
+  <desc id="desc">In this simulation, rnic0 reaches 67 Gb/s on loopback paths to GPU 0 and host memory. The corresponding paths from rnic1 to GPU 2 and host memory reach 197 Gb/s. hostping flags the PCIe link between rnic0 and its switch.</desc>
   <defs>
     <style>
-      text { font: 18px Arial, sans-serif; text-anchor: middle; fill: #33465f }
-      .heading { font-size: 22px; font-weight: bold; fill: #102947 }
-      .stage { fill: #e7f1ff; stroke: #769cd0; stroke-width: 1.7 }
-      .probe { font-size: 20px; font-weight: bold; fill: #07685e }
-      .arrow { fill: none; stroke: #3069ae; stroke-width: 2.5; marker-end: url(#blue) }
-      .output { font-size: 20px; font-weight: bold; fill: #533986 }
+      text { font: 18px Arial, sans-serif; fill: #18324c }
+      .heading { font-size: 23px; font-weight: bold }
+      .device { text-anchor: middle }
+      .device text, .diagnosis { font-weight: bold }
+      .nic { fill: white; font: bold 20px monospace }
+      .path text { font: 18px monospace }
+      .value text { font-size: 20px; font-weight: bold; text-anchor: end }
+      .slow { fill: #ad380f }
+      .normal { fill: #066c62 }
     </style>
-    <marker id="blue" markerWidth="5" markerHeight="6" refX="4" refY="3" orient="auto">
-      <path d="M0 0 5 3 0 6Z" fill="#3069ae"/>
-    </marker>
-    <marker id="green" markerWidth="5" markerHeight="6" refX="4" refY="3" orient="auto-start-reverse">
-      <path d="M0 0 5 3 0 6Z" fill="#087569"/>
-    </marker>
+    <g id="rnic">
+      <rect width="118" height="58" rx="9" fill="#163c63"/>
+      <g stroke="#aad6ff" stroke-width="2" fill="none" stroke-linejoin="round">
+        <path d="M14 19h22v16h-5v4H19v-4h-5zM19 19v6m4-6v6m4-6v6m4-6v6"/>
+      </g>
+    </g>
+    <g id="switch">
+      <rect width="116" height="64" rx="9" fill="#dbeafe" stroke="#7a9fc9" stroke-width="1.5"/>
+      <text x="58" y="27">PCIe</text>
+      <text x="58" y="49">switch</text>
+    </g>
+    <g id="gpu">
+      <rect width="108" height="58" rx="9" fill="#fff" stroke="#9cb2c9" stroke-width="1.5"/>
+      <g stroke="#386189" stroke-width="2" fill="none">
+        <circle cx="24" cy="29" r="12"/>
+        <path d="M24 29q-9-4-3-8m3 8q4-9 8-3m-8 3q9 4 3 8m-3-8q-4 9-8 3"/>
+      </g>
+    </g>
+    <g id="warning">
+      <circle r="14" fill="#c44213" stroke="#fff" stroke-width="3"/>
+      <path d="M0-6V1M0 6v.1" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+    </g>
   </defs>
-  <rect width="960" height="408" rx="18" fill="#f6f9fc"/>
 
-  <!-- Go agent on one host -->
-  <rect class="stage" x="25" y="24" width="264" height="150" rx="13"/>
-  <rect class="stage" x="348" y="24" width="264" height="150" rx="13"/>
-  <rect class="stage" x="671" y="24" width="264" height="150" rx="13"/>
-  <path class="arrow" d="M289 99H342"/>
-  <path class="arrow" d="M612 99H665"/>
-  <g fill="none" stroke="#235fa6" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M136 59h10l6-15 9 24 6-15 4 6h7"/>
-    <circle cx="480" cy="56" r="15"/>
-    <path d="M480 47v10l7 4"/>
-    <path d="M786 68V56h7v12zM800 68V42h7v26zM814 68V49h7v19z"/>
+  <rect width="960" height="352" rx="16" fill="#f3f7fc"/>
+  <path d="M516 26V326" stroke="#c8d6e5" stroke-width="1.5"/>
+  <text class="heading" x="26" y="44">Inside one RDMA server</text>
+
+  <!-- One socket, showing one GPU per switch. Both paths from rnic0 use the same degraded link. -->
+  <g fill="none" stroke-width="4">
+    <path stroke="#7992ab" d="M268 106V284M326 106H380M326 195H380M326 284H380"/>
+    <path stroke="#d44c17" stroke-dasharray="8 5" d="M144 106H210"/>
+    <path stroke="#138475" d="M144 284H210"/>
   </g>
-  <text class="heading" x="157" y="100">Hardware monitor</text>
-  <text x="157" y="130">RNIC counters and</text>
-  <text x="157" y="153">host load</text>
-  <text class="heading" x="480" y="100">Probe engine</text>
-  <text x="480" y="130">Selects paths for idle</text>
-  <text x="480" y="153">or busy runs</text>
-  <text class="heading" x="803" y="100">Analyzer</text>
-  <text x="803" y="130">Maps slow paths to</text>
-  <text x="803" y="153">suspect links</text>
+  <use href="#warning" x="177" y="106"/>
+  <g class="device">
+    <use href="#rnic" x="26" y="77"/>
+    <text class="nic" x="103" y="113">rnic0</text>
+    <use href="#rnic" x="26" y="255"/>
+    <text class="nic" x="103" y="291">rnic1</text>
+    <use href="#switch" x="210" y="74"/>
+    <use href="#switch" x="210" y="252"/>
+    <rect x="210" y="168" width="116" height="54" rx="9" fill="#dbeafe" stroke="#7a9fc9" stroke-width="1.5"/>
+    <text x="268" y="202">CPU</text>
+    <use href="#gpu" x="380" y="77"/>
+    <text x="451" y="113">GPU 0</text>
+    <use href="#gpu" x="380" y="255"/>
+    <text x="451" y="291">GPU 2</text>
+    <rect x="380" y="163" width="108" height="64" rx="9" fill="#fff" stroke="#9cb2c9" stroke-width="1.5"/>
+    <text x="434" y="191">Host</text>
+    <text x="434" y="213">DRAM</text>
+  </g>
 
-  <!-- Probe calls and measurements -->
-  <path d="M480 180V227" fill="none" stroke="#087569" stroke-width="2.5" marker-start="url(#green)" marker-end="url(#green)"/>
-  <text x="374" y="211" style="fill:#07685e">Zig probes · C ABI</text>
-  <rect x="25" y="233" width="587" height="150" rx="13" fill="#fff" stroke="#68a499" stroke-width="1.7"/>
-  <path d="M321 255V361" stroke="#b6d8d3" stroke-width="1.7"/>
-  <text class="probe" x="173" y="270">RDMA loopback</text>
-  <text x="173" y="308">DRAM → RNIC → DRAM</text>
-  <text x="173" y="342">GPU → RNIC → GPU</text>
-  <text class="probe" x="466" y="270">Mutual probe</text>
-  <text x="466" y="308">RNIC ↔ RNIC</text>
-  <text x="466" y="342">Same rail or host-wide</text>
-
-  <!-- Reports and metrics -->
-  <path class="arrow" d="M803 174V227"/>
-  <rect x="671" y="233" width="264" height="150" rx="13" fill="#f0ecfc" stroke="#ad99d5" stroke-width="1.7"/>
-  <text class="output" x="803" y="270">JSON reports</text>
-  <path d="M694 290H912" stroke="#ccbee8" stroke-width="1.7"/>
-  <text class="output" x="803" y="325">OpenTelemetry</text>
-  <text x="803" y="353">Prometheus or OTLP</text>
+  <!-- Selected loopback paths from internal/analyzer/testdata/golden/rnic_pcie_idle.json, rounded to Gb/s. -->
+  <text class="heading" x="544" y="44">Simulated loopback bandwidth</text>
+  <g class="path">
+    <text x="544" y="103">rnic0 ↔ GPU 0</text>
+    <text x="544" y="145">rnic0 ↔ DRAM</text>
+    <text x="544" y="207">rnic1 ↔ GPU 2</text>
+    <text x="544" y="249">rnic1 ↔ DRAM</text>
+  </g>
+  <g fill="#dae4ee">
+    <rect x="702" y="87" width="132" height="18" rx="4"/>
+    <rect x="702" y="129" width="132" height="18" rx="4"/>
+    <rect x="702" y="191" width="132" height="18" rx="4"/>
+    <rect x="702" y="233" width="132" height="18" rx="4"/>
+  </g>
+  <g fill="#d44c17">
+    <rect x="702" y="87" width="44" height="18" rx="4"/>
+    <rect x="702" y="129" width="44" height="18" rx="4"/>
+  </g>
+  <g fill="#138475">
+    <rect x="702" y="191" width="130" height="18" rx="4"/>
+    <rect x="702" y="233" width="130" height="18" rx="4"/>
+  </g>
+  <g class="value">
+    <text class="slow" x="932" y="103">67 Gb/s</text>
+    <text class="slow" x="932" y="145">67 Gb/s</text>
+    <text class="normal" x="932" y="207">197 Gb/s</text>
+    <text class="normal" x="932" y="249">197 Gb/s</text>
+  </g>
+  <rect x="544" y="273" width="388" height="50" rx="9" fill="#ffeadf"/>
+  <use href="#warning" x="570" y="298"/>
+  <text class="slow diagnosis" x="593" y="305">hostping flags the PCIe link on rnic0</text>
 </svg>
