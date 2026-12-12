@@ -88,6 +88,18 @@ contents:
     dst: /usr/share/doc/hostping/README.md
     file_info:
       mode: 0644
+  - src: docs/architecture.svg
+    dst: /usr/share/doc/hostping/docs/architecture.svg
+    file_info:
+      mode: 0644
+  - src: docs/architecture-detail.svg
+    dst: /usr/share/doc/hostping/docs/architecture-detail.svg
+    file_info:
+      mode: 0644
+  # design.md can also be opened from the original flat directory.
+  - src: docs/architecture-detail.svg
+    dst: /usr/share/doc/hostping/architecture-detail.svg
+    type: symlink
   - src: docs/operations.md
     dst: /usr/share/doc/hostping/operations.md
     file_info:
@@ -104,6 +116,20 @@ contents:
     dst: /usr/share/doc/hostping/runbook.md
     file_info:
       mode: 0644
+
+  # Resolve README links without changing the installed guide locations.
+  - src: ../operations.md
+    dst: /usr/share/doc/hostping/docs/operations.md
+    type: symlink
+  - src: ../design.md
+    dst: /usr/share/doc/hostping/docs/design.md
+    type: symlink
+  - src: ../metrics.md
+    dst: /usr/share/doc/hostping/docs/metrics.md
+    type: symlink
+  - src: ../runbook.md
+    dst: /usr/share/doc/hostping/docs/runbook.md
+    type: symlink
 
 scripts:
   postinstall: packaging/nfpm/scripts/postinstall.sh
