@@ -366,19 +366,29 @@ func (r pcieRate) strongerThan(other pcieRate, sum, otherSum pcieWindowSummary) 
 	return sum.rate() > otherSum.rate()
 }
 
-// closeWindow judges complete rate windows independently. An uncorrectable
-// delta is evidence even if its function went away during the window.
-func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrack) {
-	elapsed := now.Sub(t.winStart).Seconds()
-	budget := t.winBudget
-	if t.winFast != "" {
-		budget = 0
-	}
-	var ends []model.PCIeLinkEnd
-	var best pcieRate
-	var sum pcieWindowSummary
-	var rate *float64
-	uncorrectable, dropped := false, false
+// pcieWindowEnds is what the ends of a link counted in the window that closes.
+type pcieWindowEnds struct {
+	// ends are the ends with something to show: every end measured
+	// throughout the window, and any other that counted an uncorrectable
+	// error.
+	ends []model.PCIeLinkEnd
+	// best is the rate of the end the link is judged by, sum its windows and
+	// rate its errors per minute in this window; rate is nil when no end was
+	// measured throughout the window.
+	best pcieRate
+	sum  pcieWindowSummary
+	rate *float64
+	// uncorrectable is whether an end counted an uncorrectable error; dropped
+	// whether an end that held a rate finding was not measured throughout.
+	uncorrectable, dropped bool
+}
+
+// takeWindow empties the window counts of the link's ends and judges each end
+// measured throughout the window, elapsed seconds long, against budget. An
+// uncorrectable delta is evidence even if its function went away during the
+// window.
+func (t *pcieLinkTrack) takeWindow(s PCIeLinkSample, budget, elapsed float64) pcieWindowEnds {
+	var win pcieWindowEnds
 	for _, e := range s.Ends {
 		et := t.ends[e.BDF]
 		whole := et.have && !et.since.After(t.winStart)
@@ -390,18 +400,18 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 			count := maxRow(cor)
 			summary := et.rate.judge(count, budget, elapsed)
 			current := float64(count) * 60 / elapsed
-			if rate == nil || et.rate.strongerThan(best, summary, sum) || (budget == 0 && current > *rate) {
-				best, sum, rate = et.rate, summary, &current
+			if win.rate == nil || et.rate.strongerThan(win.best, summary, win.sum) || (budget == 0 && current > *win.rate) {
+				win.best, win.sum, win.rate = et.rate, summary, &current
 			}
 		} else {
-			dropped = dropped || et.rate.state != ""
+			win.dropped = win.dropped || et.rate.state != ""
 			et.rate = pcieRate{}
 			cor = nil
 			if len(unc) == 0 {
 				continue
 			}
 		}
-		uncorrectable = uncorrectable || len(unc) > 0
+		win.uncorrectable = win.uncorrectable || len(unc) > 0
 		end := model.PCIeLinkEnd{BDF: e.BDF, Port: e.Port}
 		if len(cor) > 0 {
 			end.Correctable = cor
@@ -409,14 +419,30 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 		if len(unc) > 0 {
 			end.Uncorrectable = unc
 		}
-		ends = append(ends, end)
+		win.ends = append(win.ends, end)
 	}
+	return win
+}
+
+// state is the state of the link's standing finding, "" without one.
+func (t *pcieLinkTrack) state() model.PCIeLinkState {
+	if t.finding == nil {
+		return ""
+	}
+	return t.finding.State
+}
+
+// closeWindow judges complete rate windows independently.
+func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrack) {
+	elapsed := now.Sub(t.winStart).Seconds()
+	budget := t.winBudget
+	if t.winFast != "" {
+		budget = 0
+	}
+	win := t.takeWindow(s, budget, elapsed)
 	t.winStart = now
-	before := model.PCIeLinkState("")
-	if t.finding != nil {
-		before = t.finding.State
-	}
-	if len(ends) == 0 {
+	before := t.state()
+	if len(win.ends) == 0 {
 		// Unknown is not within budget: what the windows before showed ends
 		// here, and so does a finding, whose evidence is no longer current.
 		t.uncorrectable, t.finding = 0, nil
@@ -426,36 +452,15 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 		return
 	}
 
-	ended := ""
-	if budget <= 0 {
-		// No negotiated link, one faster than is judged, or --pcie-ber 0:
-		// the rate is not judged, so nothing shows the link over its budget
-		// now. Like an unknown window, that ends what the windows before
-		// showed and a suspect or sustained finding; it is not a window
-		// within the budget.
-		ended = "its link-error rate can no longer be judged"
-		if w.ber > 0 {
-			if why := pcieNoBudget(t.winFast); why != t.unjudged {
-				t.unjudged = why
-				w.logf("hostping: pcie: %s: %s", s.Link, why)
-			}
-		}
-	} else {
-		t.unjudged = ""
-		if dropped {
-			ended = "the end with the earlier finding was not measured throughout the window"
-		} else if best.state == "" && before != "" {
-			ended = fmt.Sprintf("the link errors of its last %d windows are within what the budget allows them", len(best.recent))
-		}
-	}
-	if uncorrectable {
+	ended := w.rateEnded(s.Link, t, win, budget, before)
+	if win.uncorrectable {
 		t.uncorrectable = model.PCIeSustainWindows
 		t.lastEvent = now
 	} else if t.uncorrectable > 0 {
 		t.uncorrectable--
 	}
 
-	state := best.state
+	state := win.best.state
 	if t.uncorrectable > 0 {
 		state = model.PCIeLinkUncorrectable
 	}
@@ -464,19 +469,55 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 	} else {
 		t.finding = &model.PCIeLinkFinding{
 			Link: s.Link, State: state, LastEvent: t.lastEvent,
-			ErrorsPerMinute: rate, BudgetPerMinute: budget,
-			RecentWindows: len(best.recent), OverBudgetWindows: sum.over, OverBudgetRuns: sum.runs, OverBudgetLongestRun: sum.longest,
-			RecentErrorsPerMinute: sum.rate(), RecentBudgetPerMinute: sum.allowedRate(),
-			WindowSeconds: elapsed, Ends: ends,
+			ErrorsPerMinute: win.rate, BudgetPerMinute: budget,
+			RecentWindows: len(win.best.recent), OverBudgetWindows: win.sum.over, OverBudgetRuns: win.sum.runs, OverBudgetLongestRun: win.sum.longest,
+			RecentErrorsPerMinute: win.sum.rate(), RecentBudgetPerMinute: win.sum.allowedRate(),
+			WindowSeconds: elapsed, Ends: win.ends,
 		}
 	}
+	w.logWindow(s.Link, t, before, ended, win.best.recent)
+}
+
+// rateEnded says why a rate finding that stood before the window does not
+// stand after it, "" when the window gives no such reason. It also logs why
+// the link's rate has no budget, once per reason.
+func (w *pcieWatch) rateEnded(link string, t *pcieLinkTrack, win pcieWindowEnds, budget float64, before model.PCIeLinkState) string {
+	if budget <= 0 {
+		// No negotiated link, one faster than is judged, or --pcie-ber 0:
+		// the rate is not judged, so nothing shows the link over its budget
+		// now. Like an unknown window, that ends what the windows before
+		// showed and a suspect or sustained finding; it is not a window
+		// within the budget.
+		if w.ber > 0 {
+			if why := pcieNoBudget(t.winFast); why != t.unjudged {
+				t.unjudged = why
+				w.logf("hostping: pcie: %s: %s", link, why)
+			}
+		}
+		return "its link-error rate can no longer be judged"
+	}
+	t.unjudged = ""
+	switch {
+	case win.dropped:
+		return "the end with the earlier finding was not measured throughout the window"
+	case win.best.state == "" && before != "":
+		return fmt.Sprintf("the link errors of its last %d windows are within what the budget allows them", len(win.best.recent))
+	}
+	return ""
+}
+
+// logWindow logs what the window that closed made of the link's finding:
+// a change of its state from before, or a suspect that had another burst.
+// recent are the judged windows of the end the link is judged by.
+func (w *pcieWatch) logWindow(link string, t *pcieLinkTrack, before model.PCIeLinkState, ended string, recent []pcieWindowCount) {
+	state := t.state()
 	if state != before {
 		if before == model.PCIeLinkUncorrectable {
 			// Whatever became of the rate: this finding stood on the
 			// uncorrectable error alone.
 			ended = fmt.Sprintf("no uncorrectable link error in the last %d windows", model.PCIeSustainWindows)
 		}
-		w.logState(s.Link, before, t.finding, ended)
+		w.logState(link, before, t.finding, ended)
 		t.sinceLog = 0
 		return
 	}
@@ -485,8 +526,8 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 	// again when another burst comes, at most once per the windows it looks
 	// back over.
 	t.sinceLog++
-	if state == model.PCIeLinkSuspect && t.sinceLog >= model.PCIeRecentWindows && len(best.recent) > 0 && best.recent[len(best.recent)-1].far() {
-		w.logf("hostping: pcie: %s: %s (%s): still a hint, no verdict", s.Link, state, t.finding.Evidence())
+	if state == model.PCIeLinkSuspect && t.sinceLog >= model.PCIeRecentWindows && len(recent) > 0 && recent[len(recent)-1].far() {
+		w.logf("hostping: pcie: %s: %s (%s): still a hint, no verdict", link, state, t.finding.Evidence())
 		t.sinceLog = 0
 	}
 }
@@ -823,85 +864,109 @@ type PCIeEndSpec struct {
 // for the negotiated link, and counted from the other end when that has
 // them.
 func PCIeLinkSpecs(sysroot string, g topology.Graph) (specs []PCIeLinkSpec, notes []string) {
-	seen := map[string]bool{}
-	noted := map[string]bool{}
-	note := func(format string, args ...any) {
-		n := fmt.Sprintf(format, args...)
-		if !noted[n] {
-			noted[n] = true
-			notes = append(notes, n)
-		}
-	}
-	ends := func(link, port, lower string) []PCIeEndSpec {
-		var out []PCIeEndSpec
-		var absent []string
-		add := func(bdf string, isPort bool) {
-			_, err := pci.ReadLinkErrors(sysroot, bdf)
-			if errors.Is(err, pci.ErrAERAbsent) {
-				absent = append(absent, bdf)
-				return
-			}
-			if err != nil {
-				// Kept as an end and read again on every sample: unknown
-				// until it reads, and said so here because the first failure
-				// of a function that never read is not logged again.
-				note("%s: AER statistics at %s do not read yet: %v", link, bdf, err)
-			}
-			out = append(out, PCIeEndSpec{BDF: bdf, Port: isPort})
-		}
-		if port != "" {
-			add(port, true)
-		}
-		for _, fn := range pci.DeviceFunctions(sysroot, lower) {
-			add(fn, false)
-		}
-		if len(absent) > 0 {
-			// One line per link: a card with virtual functions has many
-			// functions without the capability.
-			note("%s: no AER statistics at %s (no AER capability, or a kernel without them)", link, strings.Join(absent, ", "))
-		}
-		return out
-	}
-	device := func(id, bdf string) {
-		bdf = pci.CanonicalBDF(bdf)
-		if bdf == "" {
-			return
-		}
-		link := model.PCIeLinkID(id)
-		if _, ok := g.Link(link); !ok || seen[link] {
-			return
-		}
-		seen[link] = true
-		specs = append(specs, PCIeLinkSpec{Link: link, Device: id, Lower: bdf, Ends: ends(link, pci.LinkPort(sysroot, bdf), bdf)})
-		chain, err := pci.AncestryLinks(sysroot, bdf)
-		if err != nil {
-			note("%s: the links above it are not read: %v", link, err)
-			return
-		}
-		for i, l := range chain[:len(chain)-1] {
-			up := "sw." + l.Lower
-			if i == 0 {
-				up = "rp." + l.Port
-			}
-			if _, ok := g.Link(up); !ok || seen[up] {
-				continue
-			}
-			seen[up] = true
-			if e := ends(up, l.Port, l.Lower); len(e) > 0 {
-				specs = append(specs, PCIeLinkSpec{Link: up, Lower: l.Lower, Ends: e})
-			}
-		}
-	}
+	b := pcieSpecBuilder{sysroot: sysroot, g: g, seen: map[string]bool{}, noted: map[string]bool{}}
 	for _, n := range g.RNICs {
-		device(n.ID, n.PCIeBDF)
+		b.device(n.ID, n.PCIeBDF)
 	}
 	for _, e := range g.Endpoints {
 		if e.Kind == model.EndpointGPU {
-			device(e.ID, e.PCIeBDF)
+			b.device(e.ID, e.PCIeBDF)
 		}
 	}
-	sort.SliceStable(notes, func(i, j int) bool { return notes[i] < notes[j] })
-	return specs, notes
+	sort.SliceStable(b.notes, func(i, j int) bool { return b.notes[i] < b.notes[j] })
+	return b.specs, b.notes
+}
+
+// pcieSpecBuilder collects the links and notes of PCIeLinkSpecs.
+type pcieSpecBuilder struct {
+	sysroot string
+	g       topology.Graph
+	// seen holds the links already filed and noted the notes already made:
+	// devices that share a link or an ancestry give each once.
+	seen, noted map[string]bool
+	specs       []PCIeLinkSpec
+	notes       []string
+}
+
+func (b *pcieSpecBuilder) note(format string, args ...any) {
+	n := fmt.Sprintf(format, args...)
+	if !b.noted[n] {
+		b.noted[n] = true
+		b.notes = append(b.notes, n)
+	}
+}
+
+// claim reports whether link is a link of the graph that is not filed yet,
+// and marks it as filed.
+func (b *pcieSpecBuilder) claim(link string) bool {
+	if _, ok := b.g.Link(link); !ok || b.seen[link] {
+		return false
+	}
+	b.seen[link] = true
+	return true
+}
+
+// ends lists the functions with AER statistics at the two ends of link: the
+// port above it ("" without one) and the functions of the device at lower.
+func (b *pcieSpecBuilder) ends(link, port, lower string) []PCIeEndSpec {
+	var out []PCIeEndSpec
+	var absent []string
+	add := func(bdf string, isPort bool) {
+		_, err := pci.ReadLinkErrors(b.sysroot, bdf)
+		if errors.Is(err, pci.ErrAERAbsent) {
+			absent = append(absent, bdf)
+			return
+		}
+		if err != nil {
+			// Kept as an end and read again on every sample: unknown
+			// until it reads, and said so here because the first failure
+			// of a function that never read is not logged again.
+			b.note("%s: AER statistics at %s do not read yet: %v", link, bdf, err)
+		}
+		out = append(out, PCIeEndSpec{BDF: bdf, Port: isPort})
+	}
+	if port != "" {
+		add(port, true)
+	}
+	for _, fn := range pci.DeviceFunctions(b.sysroot, lower) {
+		add(fn, false)
+	}
+	if len(absent) > 0 {
+		// One line per link: a card with virtual functions has many
+		// functions without the capability.
+		b.note("%s: no AER statistics at %s (no AER capability, or a kernel without them)", link, strings.Join(absent, ", "))
+	}
+	return out
+}
+
+// device files the link of the RNIC or GPU id at bdf and the links above it.
+func (b *pcieSpecBuilder) device(id, bdf string) {
+	bdf = pci.CanonicalBDF(bdf)
+	if bdf == "" {
+		return
+	}
+	link := model.PCIeLinkID(id)
+	if !b.claim(link) {
+		return
+	}
+	b.specs = append(b.specs, PCIeLinkSpec{Link: link, Device: id, Lower: bdf, Ends: b.ends(link, pci.LinkPort(b.sysroot, bdf), bdf)})
+	chain, err := pci.AncestryLinks(b.sysroot, bdf)
+	if err != nil {
+		b.note("%s: the links above it are not read: %v", link, err)
+		return
+	}
+	for i, l := range chain[:len(chain)-1] {
+		up := "sw." + l.Lower
+		if i == 0 {
+			up = "rp." + l.Port
+		}
+		if !b.claim(up) {
+			continue
+		}
+		if e := b.ends(up, l.Port, l.Lower); len(e) > 0 {
+			b.specs = append(b.specs, PCIeLinkSpec{Link: up, Lower: l.Lower, Ends: e})
+		}
+	}
 }
 
 // PCIeLinks reads every link of s.PCIe once: its negotiated link and the AER
