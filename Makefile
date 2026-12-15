@@ -3,11 +3,11 @@ GO ?= go
 PREFIX ?= .
 
 # Tool versions. CI pins the same versions (.github/workflows); bump together.
-GOLANGCI_LINT_VERSION   ?= v2.15.0
-GOVULNCHECK_VERSION     ?= v1.9.0
+GOLANGCI_LINT_VERSION   ?= v2.16.0
+GOVULNCHECK_VERSION     ?= v1.11.0
 ACTIONLINT_VERSION      ?= v1.7.12
-ZIZMOR_VERSION          ?= 1.32.0
-GH_ACTIONS_LOCK_VERSION ?= v0.4.1
+ZIZMOR_VERSION          ?= 1.33.1
+GH_ACTIONS_LOCK_VERSION ?= v0.5.1
 FUZZTIME                ?= 30s
 # Extra go test flags for each fuzz target, e.g. FUZZFLAGS=-parallel=2.
 FUZZFLAGS               ?=
@@ -263,7 +263,7 @@ dist: package
 	mkdir -p "$$d/docs" "$$d/contrib/systemd"; \
 	install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl "$$d/"; \
 	install -m 0644 bin/linux-amd64/libhostping_probe.so $(DIST_DOCS) "$$d/"; \
-	install -m 0644 docs/operations.md docs/design.md docs/metrics.md docs/runbook.md "$$d/docs/"; \
+	install -m 0644 docs/architecture.svg docs/architecture-detail.svg docs/operations.md docs/design.md docs/metrics.md docs/runbook.md "$$d/docs/"; \
 	install -m 0644 contrib/systemd/* "$$d/contrib/systemd/"; \
 	tar --format=gnu --sort=name --mtime=@$(SOURCE_DATE_EPOCH) \
 		--owner=0 --group=0 --numeric-owner --mode=u+w,go-w,a+rX \

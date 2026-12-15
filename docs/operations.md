@@ -9,20 +9,42 @@ run under systemd on RDMA hardware. The privilege statements below come from
 the code unless they say otherwise. A statement marked "not verified" has not
 been verified.
 
+[Install](#install) · [First live run](#first-live-run) · [Privileges](#privileges-and-devices) · [Configuration](#configuration) · [Metrics](#metrics-endpoint) · [Alerts](#alerting-rules) · [Upgrades](#stopping-upgrading-and-rolling-back) · [Workload impact](#cost-to-running-workloads) · [Calibration](#calibrating-baselines)
+
+## Requirements
+
+| Component | Requirement |
+| --- | --- |
+| Release binaries | Linux x86_64, glibc 2.28+ and `libibverbs.so.1` from rdma-core 32+ |
+| Live probes | RoCEv2 or InfiniBand RNICs and [device access](#privileges-and-devices) |
+| GPU endpoints (optional) | NVIDIA or AMD GPUs with GPUDirect RDMA support and the corresponding CUDA or HIP libraries |
+| Memory and inter-socket utilization (optional) | Intel uncore PMUs, bus capacities and [performance counter access](#privileges-and-devices) |
+
+[Simulation](design.md#simulation) skips hardware discovery and needs no
+special privileges. Linux binaries still require `libibverbs.so.1`.
+You can also [build for simulation on macOS](building.md#native-macos-optional---sim-only).
+
 ## Install
 
-Each release has a `.deb`, an `.rpm` and a tarball for linux-amd64 (see
-[releasing.md](releasing.md)). The target host needs glibc 2.28 or newer and
-`libibverbs.so.1` from rdma-core 32 or newer, from its own distribution.
+Each [GitHub release](https://github.com/yuuki/hostping/releases/latest) provides
+a Debian package, an RPM, a tarball and `SHA256SUMS`. The examples use
+version 0.2.5. Download into an empty directory and check the hashes before
+installing.
+
+```bash
+gh release download v0.2.5 --repo yuuki/hostping \
+    --pattern 'hostping*' --pattern SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
 
 ### From the .deb or .rpm
 
+Install the package for your distribution.
+
 ```bash
-gh release download v1.2.3 --repo yuuki/hostping \
-    --pattern 'hostping*' --pattern SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-sudo apt install ./hostping_1.2.3_amd64.deb      # Debian, Ubuntu
-sudo dnf install ./hostping-1.2.3-1.x86_64.rpm   # RHEL, Rocky, Alma
+sudo apt install ./hostping_0.2.5_amd64.deb      # Debian, Ubuntu
+# or
+sudo dnf install ./hostping-0.2.5-1.x86_64.rpm   # RHEL, Rocky, Alma
 ```
 
 The package pulls in `libibverbs` and installs:
@@ -32,15 +54,11 @@ The package pulls in `libibverbs` and installs:
 /usr/bin/hostping, /usr/bin/hostpingctl  -> /usr/lib/hostping/
 /usr/lib/systemd/system/hostping.service  # ExecStart=/usr/lib/hostping/hostping
 /etc/default/hostping                     # a config file: kept across upgrades once edited
-/usr/share/doc/hostping/                  # README.md, operations.md, design.md, metrics.md, runbook.md, licenses
+/usr/share/doc/hostping/                  # README.md, guides, diagram and licenses
 ```
 
-It neither enables nor starts the service. Check discovery and the options
-first (see the end of this section), then:
-
-```bash
-systemctl enable --now hostping
-```
+It neither enables nor starts the service. Follow the [first live run](#first-live-run)
+steps before enabling it.
 
 An upgrade (`apt install` / `dnf install` of the newer package) replaces the
 files and reloads systemd but leaves a running daemon on the old build until
@@ -56,7 +74,7 @@ same files with `make docker-bin-amd64`, which writes them to
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-tar xzf hostping-1.2.3-linux-amd64.tar.gz    # hostping-1.2.3/ holds the files below
+tar xzf hostping-0.2.5-linux-amd64.tar.gz    # hostping-0.2.5/ holds the files below
 ```
 
 The commands below use the `bin/linux-amd64/` paths. From a tarball, take the
@@ -76,29 +94,35 @@ directory per release and a `current` symlink:
 ```
 
 ```bash
-install -d /opt/hostping/1.2.3
-install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl /opt/hostping/1.2.3/
-install -m 0644 bin/linux-amd64/libhostping_probe.so /opt/hostping/1.2.3/
-ln -sfn 1.2.3 /opt/hostping/current
+install -d /opt/hostping/0.2.5
+install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl /opt/hostping/0.2.5/
+install -m 0644 bin/linux-amd64/libhostping_probe.so /opt/hostping/0.2.5/
+ln -sfn 0.2.5 /opt/hostping/current
 install -m 0600 contrib/systemd/hostping.default /etc/default/hostping
 install -m 0644 contrib/systemd/hostping.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now hostping
+# Check discovery as described below before enabling the unit.
 ```
 
 Call `hostpingctl` by its full path (`/opt/hostping/current/hostpingctl`) or put
 `/opt/hostping/current` on `PATH`. A copy elsewhere would not find the library.
+
+## First live run
+
+With the daemon stopped, inspect the devices before sending probes.
+
+```sh
+hostpingctl topology
+```
 
 Discovery reads `/sys/class/infiniband` and the PCI tree once, at start. A
 daemon started before the RDMA driver has registered its devices exits with a
 `sysfs discovery` error, and `Restart=on-failure` retries it every 30 s. An RNIC
 or GPU that appears later, or a driver reload, needs a restart.
 
-Before enabling the daemon, run `hostpingctl topology` to see which devices
-discovery takes as RNICs. Every device under `/sys/class/infiniband` except
-bonding devices is probed. That includes an HCA that is not a data-path NIC,
-such as one through which a host manages its GPU fabric's switches over an
-InfiniBand subnet of its own. Probing that HCA sends RDMA traffic into the
+Every device under `/sys/class/infiniband` except bonding devices is probed.
+That includes an HCA used to manage a GPU fabric's switches over a separate
+InfiniBand subnet. Probing that HCA sends RDMA traffic into the
 fabric's control plane.
 
 Discovery logs a warning naming `--exclude-rnic` for an InfiniBand RNIC that
@@ -111,6 +135,27 @@ RNIC IDs (`rnicN`) are positions in the sorted device list and shift when a
 device is excluded, added or removed. Key dashboards and alerts on `device` or
 `pcie_bdf` instead of the ID, by joining `hostping_rnic_info` (see
 [Joining physical identifiers](#joining-physical-identifiers)).
+
+On a host with only the intended devices, run one diagnosis and inspect
+the [JSON report](metrics.md#reports). If you excluded devices in the unit,
+pass the same `--exclude-rnic` options to the CLI. A live one-shot run
+refuses to start if it cannot determine whether the host is idle.
+
+```sh
+hostpingctl diagnose
+```
+
+Review the [metrics endpoint](#metrics-endpoint) before exposing it to the
+network. For continuous monitoring, run `hostping --metrics :9464` in the
+foreground or enable the unit.
+
+```sh
+sudo systemctl enable --now hostping
+```
+
+Use `hostping -h` to list flags and `hostpingctl` to list subcommands.
+See [Calibrating baselines](#calibrating-baselines) to replace the default
+baselines with measurements from a healthy host.
 
 ## Privileges and devices
 

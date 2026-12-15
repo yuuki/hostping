@@ -45,7 +45,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       # go build ./... links internal/zigprobe and the commands against the
       # Zig probe library and libibverbs, so autobuild cannot build them.

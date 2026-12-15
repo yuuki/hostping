@@ -7,8 +7,9 @@ paths and links, and which diagnoses it reports. For running the daemon see
 
 ## Contents
 
-- [Implementation by path](#implementation-by-path)
 - [Architecture](#architecture)
+- [Known limitations](#known-limitations)
+- [Implementation by path](#implementation-by-path)
 - [Thresholds](#thresholds)
 - [Triggers](#triggers)
 - [Live runs](#live-runs)
@@ -25,6 +26,60 @@ paths and links, and which diagnoses it reports. For running the daemon see
 - [Mutual probe](#mutual-probe)
 - [Bus utilization](#bus-utilization)
 - [Simulation](#simulation)
+- [References](#references)
+
+## Architecture
+
+![The daemon selects a loopback sweep, checks RNIC pairs and diagnoses suspect links. Busy runs publish immediately. Idle runs wait for a confirmation poll.](architecture-detail.svg)
+
+One agent runs on each server. The [hardware monitor](#triggers) watches
+RNIC throughput, PFC pauses, drops and GPU activity. It also collects PCIe
+and bus utilization where available. An idle host gets a full set of
+loopback probes. Rising pauses or drops trigger a smaller set under load.
+Operators can also schedule periodic runs on busy hosts.
+
+With `--pcie-interval`, the monitor checks negotiated link speed and width
+and reads PCIe Advanced Error Reporting (AER) counters at both ends of each
+link. It can [report link problems](#passive-pcie-link-monitoring) between
+runs without sending a probe, even when the host stays busy.
+
+The engine issues RDMA WRITEs from host memory back to memory on the same
+NUMA node, or from a GPU back to that GPU over GPUDirect RDMA. A separate
+[mutual probe](#mutual-probe) checks reachability between RNICs on the same
+rail, or across rails with `--mutual-scope=host`.
+
+The engine rechecks suspect measurements. For bandwidth, the analyzer
+compares unloaded RNICs with [baselines](#baselines) scaled from Fig. 4
+or measured on a healthy host. For loaded RNICs it compares
+[sibling paths](#sibling-median). Algorithm 1 uses the path verdicts to
+[localize suspect links](#link-localization).
+
+The daemon publishes busy-mode reports immediately. It holds idle-mode
+reports until a [clean poll](#triggers) confirms the host is still idle.
+If the host is busy or its idle state is unknown, the daemon discards the
+report and rolls back the run's streak updates. The monitor continues to
+export [poll metrics](metrics.md#metrics) independently of these reports.
+
+| Piece | Language | Role |
+| --- | --- | --- |
+| Agent, hardware monitor, Algorithm 1 analyzer, OTel | Go | NSDI §3–§4 orchestration and diagnosis |
+| Loopback / mutual probe, sysfs counters | Zig (C ABI) | `ibv_reg_mr` + `ibv_post_send`, Eq. 1 |
+| `--sim` world | Go + Zig | Fig.2 topology and injected faults without RDMA NICs |
+
+## Known limitations
+
+- The UD mutual-probe transport (`--mutual-transport=ud`) and the scheduled
+  mutual probe (`--mutual-interval`) have not been exercised on RDMA hardware.
+  The default is the RC transport.
+- RNIC slow start and Tx window misconfiguration are diagnosed under `--sim`
+  only. On a live host they cannot be told apart from an RNIC PCIe failure.
+- Memory and inter-socket bus utilization are read only on Intel processors
+  with uncore PMUs, and only when the operator supplies the bus capacity.
+- InfiniBand RNICs take part in the mutual probe only with
+  `--mutual-infiniband`.
+- Passive PCIe monitoring (`--pcie-interval`) and the probes it can trigger
+  (`--pcie-probe-interval`) are off by default and have not been tested on
+  hardware. [AMD uncore and IOMMU counters](#what-is-not-read) are not read.
 
 ## Implementation by path
 
@@ -40,23 +95,6 @@ paths and links, and which diagnoses it reports. For running the daemon see
 | Bus utilization | RNIC PCIe and GPU PCIe hops. Memory and inter-socket links are read only with `--uncore-util` plus an operator-supplied `--mem-channel-capacity` / `--upi-capacity` (Intel uncore IMC and UPI PMUs); see [Bus utilization](#bus-utilization). Inter-socket utilization also needs a processor whose UPI flit size hostping has measured, or `--upi-bytes-per-flit`. |
 | ACS / ATS | PCI extended capabilities in config space. A missing capability is unknown, not “ATS on”. |
 | Passive PCIe links | Opt-in: `--pcie-interval` reads the negotiated link and the AER link-error counters of the PCIe links the probes cross, from sysfs, without a probe; see [Passive PCIe link monitoring](#passive-pcie-link-monitoring). A counter that could not be read, was reset, or has no earlier sample is unknown, never 0. |
-
-## Architecture
-
-| Piece | Language | Role |
-| --- | --- | --- |
-| Agent, hardware monitor, Algorithm 1 analyzer, OTel | Go | NSDI §3–§4 orchestration and diagnosis |
-| Loopback / mutual probe, sysfs counters | Zig (C ABI) | `ibv_reg_mr` + `ibv_post_send`, Eq. 1 |
-| `--sim` world | Go + Zig | Fig.2 topology and injected faults without RDMA NICs |
-
-```
-hardware monitor ──► Hostping engine ──► data analyzer ──► OTel / JSON
-      │                    │
-      │              Zig loopback (DRAM → RNIC → DRAM; GPU → RNIC → GPU via GDR)
-      │              Zig mutual probe (RNIC ↔ RNIC, same rail or --mutual-scope=host)
-      ├── RNIC pause/drops/throughput, GPU util, RNIC/GPU PCIe and memory bus util when readable
-      └── PCIe link training and AER link errors (--pcie-interval) ──► passive report, no probe
-```
 
 ## Thresholds
 
@@ -1262,3 +1300,8 @@ host, because they join packages and not NUMA nodes. The package mesh
 ./bin/hostpingctl diagnose --sim --fault fast_rp:rp.0,rp.1 --baseline-file fast.json   # healthy
 ./bin/hostpingctl diagnose --sim --baseline-file fast.json   # fast route lost: those paths abnormal
 ```
+
+## References
+
+- Kefei Liu et al., [*Hostping: Diagnosing Intra-host Network Bottlenecks in RDMA Servers*](https://www.usenix.org/conference/nsdi23/presentation/liu-kefei), USENIX NSDI 2023.
+- Kefei Liu et al., [*Diagnosing End-Host Network Bottlenecks in RDMA Servers*](https://doi.org/10.1109/TNET.2024.3416419), IEEE/ACM Transactions on Networking 32(5), 2024.
