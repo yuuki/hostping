@@ -39,7 +39,7 @@ before starting the daemon.
 - [Operations](docs/operations.md) covers requirements, installation, systemd and calibration.
 - [Metrics and reports](docs/metrics.md) describes JSON output, Prometheus and OTLP.
 - [Runbook](docs/runbook.md) explains diagnosis codes and alerts.
-- [Design](docs/design.md) covers the [architecture](docs/design.md#architecture), probes, classification and [known limitations](docs/design.md#known-limitations).
+- [Design](docs/design.md) covers the [architecture](docs/design.md#architecture), probes, classification, [passive PCIe link monitoring](docs/design.md#passive-pcie-link-monitoring) and [known limitations](docs/design.md#known-limitations).
 - [Building](docs/building.md) and [releasing](docs/releasing.md) cover the development workflow.
 
 hostping is pre-1.0. Check the [changelog](CHANGELOG.md) for changes to
