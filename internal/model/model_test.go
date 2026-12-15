@@ -725,7 +725,7 @@ func fullReport() model.Report {
 		PCIeLinks: []model.PCIeLinkFinding{{
 			Link:                  "pcie.gpu3",
 			State:                 model.PCIeLinkSustained,
-			ErrorsPerMinute:       412.5,
+			ErrorsPerMinute:       new(412.5),
 			BudgetPerMinute:       15.36,
 			RecentWindows:         30,
 			OverBudgetWindows:     5,
@@ -928,7 +928,7 @@ func TestPCIeLinkFindingEvidence(t *testing.T) {
 		want string
 	}{
 		{"sustained, three windows in a row", model.PCIeLinkFinding{
-			ErrorsPerMinute: 412.4, BudgetPerMinute: 15.36, WindowSeconds: 60,
+			ErrorsPerMinute: new(412.4), BudgetPerMinute: 15.36, WindowSeconds: 60,
 			RecentWindows: 12, OverBudgetWindows: 3, OverBudgetRuns: 1, OverBudgetLongestRun: 3, RecentErrorsPerMinute: 103.1, RecentBudgetPerMinute: 16,
 			Ends: []model.PCIeLinkEnd{
 				{BDF: "0000:38:00.0", Port: true, Correctable: map[string]uint64{"RxErr": 95}},
@@ -938,60 +938,60 @@ func TestPCIeLinkFindingEvidence(t *testing.T) {
 		// A finding outlives the window that made it: the evidence of a
 		// window that counted nothing says what the finding stands on.
 		{"sustained, in bursts, the last window quiet", model.PCIeLinkFinding{
-			State: model.PCIeLinkSustained, BudgetPerMinute: 15.36, WindowSeconds: 60,
+			State: model.PCIeLinkSustained, ErrorsPerMinute: new(0.0), BudgetPerMinute: 15.36, WindowSeconds: 60,
 			RecentWindows: 30, OverBudgetWindows: 10, OverBudgetRuns: 10, OverBudgetLongestRun: 1, RecentErrorsPerMinute: 400, RecentBudgetPerMinute: 16,
 			Ends: []model.PCIeLinkEnd{{BDF: "0000:39:00.0"}},
 		}, "0 link errors/min against a budget of 16/min in the last window; 400/min across the last 30 windows against the 16/min the budget allows them, over it in 10 of them (10 separate times, at most 1 in a row); last window 60s"},
 		{"suspect, the first window judged", model.PCIeLinkFinding{
-			State: model.PCIeLinkSuspect, ErrorsPerMinute: 1000, BudgetPerMinute: 16, WindowSeconds: 60,
+			State: model.PCIeLinkSuspect, ErrorsPerMinute: new(1000.0), BudgetPerMinute: 16, WindowSeconds: 60,
 			RecentWindows: 1, OverBudgetWindows: 1, OverBudgetRuns: 1, OverBudgetLongestRun: 1, RecentErrorsPerMinute: 1000, RecentBudgetPerMinute: 16,
 		}, "1000 link errors/min against a budget of 16/min in the last window, the one window judged so far; last window 60s"},
 		// A rate and the limit it was judged against print the way they
 		// compared, with one precision: a rate over the limit never reads
 		// as the limit, nor one within it as more.
 		{"just over the budget in the last window and across the windows", model.PCIeLinkFinding{
-			State: model.PCIeLinkSuspect, ErrorsPerMinute: 16.45, BudgetPerMinute: 15.36, WindowSeconds: 62,
+			State: model.PCIeLinkSuspect, ErrorsPerMinute: new(16.45), BudgetPerMinute: 15.36, WindowSeconds: 62,
 			RecentWindows: 2, OverBudgetWindows: 1, OverBudgetRuns: 1, OverBudgetLongestRun: 1, RecentErrorsPerMinute: 16.002, RecentBudgetPerMinute: 16,
 		}, "16.4 link errors/min against a budget of 16.0/min in the last window; 16.002/min across the last 2 windows against the 16.000/min the budget allows them, over it in 1 of them (1 time, at most 1 in a row); last window 62s"},
 		{"just within the budget in the last window", model.PCIeLinkFinding{
-			State: model.PCIeLinkSuspect, ErrorsPerMinute: 15.7, BudgetPerMinute: 15.36, WindowSeconds: 61,
+			State: model.PCIeLinkSuspect, ErrorsPerMinute: new(15.7), BudgetPerMinute: 15.36, WindowSeconds: 61,
 			RecentWindows: 2, OverBudgetWindows: 1, OverBudgetRuns: 1, OverBudgetLongestRun: 1, RecentErrorsPerMinute: 16.6, RecentBudgetPerMinute: 16,
 		}, "16 link errors/min against a budget of 16/min in the last window; 17/min across the last 2 windows against the 16/min the budget allows them, over it in 1 of them (1 time, at most 1 in a row); last window 61s"},
 		{"over the budget by less than any rounding shows", model.PCIeLinkFinding{
-			State: model.PCIeLinkSuspect, ErrorsPerMinute: 16.00000004, BudgetPerMinute: 15.36, WindowSeconds: 60,
+			State: model.PCIeLinkSuspect, ErrorsPerMinute: new(16.00000004), BudgetPerMinute: 15.36, WindowSeconds: 60,
 			RecentWindows: 1, OverBudgetWindows: 1, OverBudgetRuns: 1, OverBudgetLongestRun: 1, RecentErrorsPerMinute: 16.00000004, RecentBudgetPerMinute: 16,
 		}, "16.00000004 link errors/min against a budget of 16/min in the last window, the one window judged so far; last window 60s"},
 		// Windows of different budgets: a link that changed its speed. The
 		// windows' rate is held to what the budget allowed them, not to the
 		// last window's budget.
 		{"the windows' budget differs from the last window's", model.PCIeLinkFinding{
-			State: model.PCIeLinkSustained, ErrorsPerMinute: 12, BudgetPerMinute: 15.36, WindowSeconds: 60,
+			State: model.PCIeLinkSustained, ErrorsPerMinute: new(12.0), BudgetPerMinute: 15.36, WindowSeconds: 60,
 			RecentWindows: 9, OverBudgetWindows: 6, OverBudgetRuns: 1, OverBudgetLongestRun: 6, RecentErrorsPerMinute: 9.8, RecentBudgetPerMinute: 9.5,
 		}, "12 link errors/min against a budget of 16/min in the last window; 9.8/min across the last 9 windows against the 9.5/min the budget allows them, over it in 6 of them (1 time, at most 6 in a row); last window 60s"},
 		// Windows that are within what the budget allows them say nothing
 		// of a rate: only an uncorrectable finding stands on such a link.
 		{"uncorrectable on a link within its budget", model.PCIeLinkFinding{
-			State: model.PCIeLinkUncorrectable, ErrorsPerMinute: 18, BudgetPerMinute: 15.36, WindowSeconds: 60,
+			State: model.PCIeLinkUncorrectable, ErrorsPerMinute: new(18.0), BudgetPerMinute: 15.36, WindowSeconds: 60,
 			RecentWindows: 30, OverBudgetWindows: 7, OverBudgetRuns: 6, OverBudgetLongestRun: 2, RecentErrorsPerMinute: 14.1, RecentBudgetPerMinute: 16,
 			Ends: []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": 1}}},
 		}, "18 link errors/min against a budget of 16/min in the last window; 0000:38:00.0 (port): uncorrectable SDES=1; last window 60s"},
 		{"uncorrectable only", model.PCIeLinkFinding{
-			BudgetPerMinute: 30.72, WindowSeconds: 61.4, RecentWindows: 4, RecentBudgetPerMinute: 31,
+			ErrorsPerMinute: new(0.0), BudgetPerMinute: 30.72, WindowSeconds: 61.4, RecentWindows: 4, RecentBudgetPerMinute: 31,
 			Ends: []model.PCIeLinkEnd{
 				{BDF: "0000:38:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": 1, "DLP": 2}},
 				{BDF: "0000:39:00.0"},
 			},
 		}, "0 link errors/min against a budget of 31/min in the last window; 0000:38:00.0 (port): uncorrectable DLP=2 SDES=1; last window 61s"},
 		{"both kinds at one end, no budget", model.PCIeLinkFinding{
-			ErrorsPerMinute: 9, WindowSeconds: 600,
+			ErrorsPerMinute: new(9.0), WindowSeconds: 600,
 			Ends: []model.PCIeLinkEnd{{BDF: "0000:39:00.0", Correctable: map[string]uint64{"BadTLP": 90}, Uncorrectable: map[string]uint64{"DLP": 1}}},
 		}, "9 link errors/min with no budget to judge them against; 0000:39:00.0: BadTLP=90 uncorrectable DLP=1; last window 600s"},
 		{"uncorrectable, counted in an earlier window", model.PCIeLinkFinding{
-			State: model.PCIeLinkUncorrectable, BudgetPerMinute: 15.36, WindowSeconds: 60, RecentWindows: 9, RecentBudgetPerMinute: 16,
+			State: model.PCIeLinkUncorrectable, ErrorsPerMinute: new(0.0), BudgetPerMinute: 15.36, WindowSeconds: 60, RecentWindows: 9, RecentBudgetPerMinute: 16,
 			Ends: []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Port: true}, {BDF: "0000:39:00.0"}},
 		}, "0 link errors/min against a budget of 16/min in the last window; an uncorrectable link error was counted within the last 3 windows; last window 60s"},
 		{"uncorrectable, counted in the last window", model.PCIeLinkFinding{
-			State: model.PCIeLinkUncorrectable, BudgetPerMinute: 15.36, WindowSeconds: 60, RecentWindows: 9, RecentBudgetPerMinute: 16,
+			State: model.PCIeLinkUncorrectable, ErrorsPerMinute: new(0.0), BudgetPerMinute: 15.36, WindowSeconds: 60, RecentWindows: 9, RecentBudgetPerMinute: 16,
 			Ends: []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": 1}}},
 		}, "0 link errors/min against a budget of 16/min in the last window; 0000:38:00.0 (port): uncorrectable SDES=1; last window 60s"},
 	} {
@@ -1000,5 +1000,27 @@ func TestPCIeLinkFindingEvidence(t *testing.T) {
 				t.Errorf("evidence\n  %q\nwant\n  %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPCIeUncorrectableWithoutRate(t *testing.T) {
+	f := model.PCIeLinkFinding{
+		State: model.PCIeLinkUncorrectable, LastEvent: time.Unix(100, 0),
+		Ends: []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Uncorrectable: map[string]uint64{"DLP": 1}}},
+	}
+	for _, known := range []bool{false, true} {
+		if known {
+			f.ErrorsPerMinute = new(0.0)
+		}
+		data, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte(`"errors_per_minute":0`)) != known || bytes.Contains(data, []byte("LastEvent")) || !bytes.Contains(data, []byte(`"DLP":1`)) {
+			t.Fatalf("known=%v: %s", known, data)
+		}
+		if strings.Contains(f.Evidence(), "rate unknown") == known {
+			t.Fatalf("known=%v: %s", known, f.Evidence())
+		}
 	}
 }

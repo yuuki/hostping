@@ -271,3 +271,24 @@ func TestPCIeWatchBurstsOverRandomErrors(t *testing.T) {
 		})
 	}
 }
+
+// Taking the maximum before accumulating the windows biases both directions
+// upward, even though neither end exceeds its own allowance over time.
+func TestPCIeWatchIndependentEnds(t *testing.T) {
+	s := newLinkScript(t, 1e-12)
+	s.sample(0)
+	rng := rand.New(rand.NewSource(53))
+	const windows = 14 * 24 * 60
+	sustained := 0
+	for range windows {
+		s.port.Correctable[pci.AERBadTLP] += poissonCount(rng, 15)
+		s.dev.Correctable[pci.AERBadTLP] += poissonCount(rng, 15)
+		s.sample(time.Minute)
+		if s.state() == model.PCIeLinkSustained {
+			sustained++
+		}
+	}
+	if sustained != 0 {
+		t.Fatalf("two independent ends at 15/min: sustained for %d of %d minutes", sustained, windows)
+	}
+}

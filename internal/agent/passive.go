@@ -60,20 +60,21 @@ type passiveWatch struct {
 	latest *model.PCIePassive
 	// causes is what latest proves on its own.
 	causes []model.RootCause
-	// owed is the causes of an uncorrectable link error whose finding ended
-	// before passiveEventReports reports had named them, by passiveKey, as
-	// they read in the window that counted the error.
-	owed map[string]model.RootCause
-	// events counts, for each cause of an uncorrectable link error in causes
-	// or owed, by passiveKey, the reports that have named it since it
-	// appeared; counted is that cause as it read in the last window that
-	// counted such an error, with the end and the row in its evidence.
-	events  map[string]int
-	counted map[string]model.RootCause
+	// events retains the last uncorrectable window per link, including
+	// findings that have ended but still need a second report.
+	events map[string]*passiveEvent
 	// named is when a report last named each passive cause, by passiveKey.
-	// Like owed and events it holds at most one entry per PCIe link and
-	// code.
 	named map[string]time.Time
+}
+
+type passiveEvent struct {
+	// previous is the evidence still due from the preceding window.
+	// Keep only its original evidence so repeated events stay bounded.
+	previous string
+	window   time.Time
+	counted  model.RootCause
+	reports  int
+	ended    bool
 }
 
 func newPassiveWatch(cfg config.Config, g topology.Graph, logf func(string, ...any)) *passiveWatch {
@@ -84,7 +85,7 @@ func newPassiveWatch(cfg config.Config, g topology.Graph, logf func(string, ...a
 	// --idle-interval of 0 must not turn a standing cause into a report per
 	// poll.
 	return &passiveWatch{g: g, every: max(cfg.IdleInterval, passiveMinPace), logf: logf,
-		owed: map[string]model.RootCause{}, events: map[string]int{}, counted: map[string]model.RootCause{}, named: map[string]time.Time{}}
+		events: map[string]*passiveEvent{}, named: map[string]time.Time{}}
 }
 
 // passiveMinPace is the shortest time between two reports of one standing
@@ -127,31 +128,26 @@ func (p *passiveWatch) observe(pcie *model.PCIePassive) {
 	}
 	before := p.causes
 	p.causes = analyzer.PassiveCauses(p.g, *pcie)
-	// The links whose finding counted an uncorrectable error in the window
-	// of this sample: their evidence names the end and the row.
-	counted := map[string]bool{}
-	for _, f := range pcie.Findings {
-		for _, e := range f.Ends {
-			if len(e.Uncorrectable) > 0 {
-				counted[f.Link] = true
-			}
-		}
-	}
 	stands := map[string]bool{}
 	for _, c := range p.causes {
 		k := passiveKey(c)
 		stands[k] = true
-		// A cause that stands again is no longer owed: the reports it had
-		// still count.
-		delete(p.owed, k)
 		if !analyzer.UncorrectableLinkCause(c) {
 			continue
 		}
-		if _, known := p.events[k]; !known {
-			p.events[k] = 0
-		}
-		if _, kept := p.counted[k]; !kept || (len(c.Links) == 1 && counted[c.Links[0]]) {
-			p.counted[k] = c
+		// The monitor repeats a closed window on every sample. Only a
+		// newly counted window starts another pair of reports, even if
+		// it has the very same BDF, row and count as the previous one.
+		window := eventWindow(pcie.Findings, c.Links[0])
+		if ev := p.events[k]; ev == nil || !ev.window.Equal(window) {
+			next := &passiveEvent{window: window, counted: c}
+			if ev != nil && ev.reports < passiveEventReports {
+				next.previous = ev.counted.Evidence
+			}
+			p.events[k] = next
+			delete(p.named, k)
+		} else {
+			ev.ended = false
 		}
 	}
 	for _, c := range before {
@@ -160,20 +156,28 @@ func (p *passiveWatch) observe(pcie *model.PCIePassive) {
 			continue
 		}
 		link := strings.Join(c.Links, ",")
-		if n, event := p.events[k]; event && n < passiveEventReports {
-			c = p.counted[k]
-			c.Evidence += owedEvidence
-			p.owed[k] = c
-			p.logf("hostping: pcie: %s: the finding ended after %d of the %d reports that name every uncorrectable link error; the cause stays in the passive reports until the rest are written", link, n, passiveEventReports)
+		if ev := p.events[k]; ev != nil && ev.reports < passiveEventReports {
+			ev.ended = true
+			p.logf("hostping: pcie: %s: the finding ended after %d of the %d reports that name every uncorrectable link error; the cause stays in the passive reports until the rest are written", link, ev.reports, passiveEventReports)
 			continue
 		}
 		delete(p.events, k)
-		delete(p.counted, k)
 		if c.Code != model.CausePCIeLinkErrors {
 			// The monitor logs the end of a link-error finding itself.
 			p.logf("hostping: pcie: %s: no longer reads as trained below its capability; the passive %s finding ends", link, c.Code)
 		}
 	}
+}
+
+// eventWindow returns the close time of the last window that counted
+// an uncorrectable error on link, as seen by this particular report.
+func eventWindow(findings []model.PCIeLinkFinding, link string) time.Time {
+	for _, f := range findings {
+		if f.Link == link && f.State == model.PCIeLinkUncorrectable {
+			return f.LastEvent
+		}
+	}
+	return time.Time{}
 }
 
 // findings is the standing link-error findings an engine run is handed.
@@ -212,8 +216,19 @@ func (p *passiveWatch) need() []string {
 // reading proves, then the causes still owed a report, by key.
 func (p *passiveWatch) reportable() []model.RootCause {
 	out := slices.Clone(p.causes)
-	for _, k := range slices.Sorted(maps.Keys(p.owed)) {
-		out = append(out, p.owed[k])
+	for i, c := range out {
+		// A held idle run can defer the first report past the window
+		// that counted the error. Keep its original row and BDF.
+		if ev := p.events[passiveKey(c)]; ev != nil && ev.reports == 0 {
+			out[i] = ev.counted
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(p.events)) {
+		if ev := p.events[k]; ev.ended {
+			c := ev.counted
+			c.Evidence += owedEvidence
+			out = append(out, c)
+		}
 	}
 	return out
 }
@@ -250,6 +265,24 @@ func (p *passiveWatch) due(now time.Time, hostIdle bool) (model.Report, bool) {
 	}, true
 }
 
+// includePrevious repeats the previous event alongside a new one if the
+// two happened less than one reporting interval apart. One cause keeps
+// the diagnosis counter at one increment per link for this report.
+func (p *passiveWatch) includePrevious(rep model.Report) {
+	if p == nil || len(p.events) == 0 {
+		return
+	}
+	for i, c := range rep.Causes {
+		ev := p.events[passiveKey(c)]
+		if ev == nil || ev.previous == "" {
+			continue
+		}
+		if rep.Trigger == model.TriggerPassive || eventWindow(rep.PCIeLinks, c.Links[0]).Equal(ev.window) {
+			rep.Causes[i].Evidence += "; previous uncorrectable window (" + ev.previous + ")"
+		}
+	}
+}
+
 // passiveCodes are the cause codes a passive report can hold.
 var passiveCodes = []string{model.CauseRNICPCIeFailure, model.CauseGPUPCIeFailure, model.CausePCIeLinkErrors}
 
@@ -268,17 +301,20 @@ func (p *passiveWatch) emitted(now time.Time, rep model.Report) {
 			continue
 		}
 		k := passiveKey(c)
+		if ev := p.events[k]; ev != nil {
+			// An idle report may have been held since before a newer
+			// event. It cannot acknowledge that event. A passive report
+			// also carries events whose finding has already ended.
+			if rep.Trigger != model.TriggerPassive && !eventWindow(rep.PCIeLinks, c.Links[0]).Equal(ev.window) {
+				continue
+			}
+			ev.previous = ""
+			ev.reports++
+			if ev.ended && ev.reports >= passiveEventReports {
+				delete(p.events, k)
+			}
+		}
 		p.named[k] = now
-		n, event := p.events[k]
-		if !event {
-			continue
-		}
-		p.events[k] = n + 1
-		if _, owed := p.owed[k]; owed && n+1 >= passiveEventReports {
-			delete(p.owed, k)
-			delete(p.events, k)
-			delete(p.counted, k)
-		}
 	}
 }
 

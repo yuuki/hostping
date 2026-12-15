@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // PCIeLinkState is what the passive AER counters of a PCIe link amount to
@@ -63,10 +64,12 @@ type PCIeLinkFinding struct {
 	// sw.<bdf>).
 	Link  string        `json:"link"`
 	State PCIeLinkState `json:"state"`
-	// ErrorsPerMinute is the correctable link errors per minute of the end
-	// that counted the most in the last measured window. An end's count is
-	// its largest row: one error can add to more than one.
-	ErrorsPerMinute float64 `json:"errors_per_minute"`
+	// LastEvent identifies the window that most recently counted an
+	// uncorrectable error. Repeated samples of a finding share this stamp.
+	LastEvent time.Time `json:"-"`
+	// ErrorsPerMinute is the last window's rate at the end selected for
+	// this finding. Nil means no end was measured for the full window.
+	ErrorsPerMinute *float64 `json:"errors_per_minute,omitempty"`
 	// BudgetPerMinute is the link errors per minute one direction of the
 	// link may show at --pcie-ber, for the fastest speed and width it was
 	// trained to in the window. It is absent when the rate has no budget:
@@ -96,8 +99,9 @@ type PCIeLinkFinding struct {
 	RecentBudgetPerMinute float64 `json:"recent_budget_per_minute,omitempty"`
 	// WindowSeconds is the length of the last measured window.
 	WindowSeconds float64 `json:"window_seconds"`
-	// Ends are the functions at the two ends of the link whose counters
-	// were measured over that window, the port above the link first.
+	// Ends lists the functions measured over the window, port first.
+	// An incompletely measured function contributes only confirmed
+	// uncorrectable deltas.
 	Ends []PCIeLinkEnd `json:"ends"`
 }
 
@@ -110,8 +114,10 @@ type PCIeLinkFinding struct {
 // the two print the way they compare.
 func (f PCIeLinkFinding) Evidence() string {
 	var b strings.Builder
-	if f.BudgetPerMinute > 0 {
-		rate, budget := formatAgainst(f.ErrorsPerMinute, math.Ceil(f.BudgetPerMinute))
+	if f.ErrorsPerMinute == nil {
+		b.WriteString("correctable link-error rate unknown in the last window")
+	} else if f.BudgetPerMinute > 0 {
+		rate, budget := formatAgainst(*f.ErrorsPerMinute, math.Ceil(f.BudgetPerMinute))
 		fmt.Fprintf(&b, "%s link errors/min against a budget of %s/min in the last window", rate, budget)
 		switch {
 		case f.RecentBudgetPerMinute <= 0 || f.RecentErrorsPerMinute <= f.RecentBudgetPerMinute:
@@ -125,7 +131,7 @@ func (f PCIeLinkFinding) Evidence() string {
 				rate, f.RecentWindows, allowed, f.OverBudgetWindows, times(f.OverBudgetRuns), f.OverBudgetLongestRun)
 		}
 	} else {
-		fmt.Fprintf(&b, "%.0f link errors/min with no budget to judge them against", f.ErrorsPerMinute)
+		fmt.Fprintf(&b, "%.0f link errors/min with no budget to judge them against", *f.ErrorsPerMinute)
 	}
 	if f.State == PCIeLinkUncorrectable && !f.countedUncorrectable() {
 		fmt.Fprintf(&b, "; an uncorrectable link error was counted within the last %d windows", PCIeSustainWindows)

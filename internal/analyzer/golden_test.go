@@ -447,7 +447,7 @@ func fullReport() model.Report {
 		PCIeLinks: []model.PCIeLinkFinding{{
 			Link:                  "pcie.gpu0",
 			State:                 model.PCIeLinkSustained,
-			ErrorsPerMinute:       412,
+			ErrorsPerMinute:       new(412.0),
 			BudgetPerMinute:       15.36,
 			RecentWindows:         30,
 			OverBudgetWindows:     5,

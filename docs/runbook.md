@@ -581,7 +581,10 @@ bandwidth: the link may still carry everything. Beyond the papers; see
 - `medium`, summary "reported an uncorrectable link error": an end counted a
   Data Link Protocol Error (`DLP`) or a Surprise Down (`SDES`) in one of the
   last three windows. One is enough, and it is named by two reports, the
-  second one `--idle-interval` after the first.
+  second one normally `--idle-interval` after the first. A new error window
+  starts a new pair and can carry the preceding window's reminder. An
+  observed error survives a later read failure or reset. The rate is
+  unknown if no end supplied a complete window.
 
 It is never `high`. When the probes of the same run measure a bottleneck at
 the same link, that is another cause in the report
@@ -592,8 +595,8 @@ and this one's evidence ends "the same run also names the link (…)".
 
 The cause names the link in `links`: `pcie.<rnic>`, `pcie.<gpu>`, `rp.<bdf>`
 (the link from a root port to the switch below it) or `sw.<bdf>` (the link
-above that switch). The evidence gives the rate of the worse end in the last
-window against the budget, the rate across the windows looked back over
+above that switch). Each end has its own history. The evidence gives the selected end's latest
+rate against the budget, its rate across the windows looked back over
 against what the budget allows them, how many of those windows were over the
 budget, and what each end counted in the last window:
 

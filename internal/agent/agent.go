@@ -348,6 +348,8 @@ func (d *daemon) tick(ctx context.Context) bool {
 			}
 			d.mon.SkipRun()
 			d.tel.RecordIdleGateSkipped(ctx, reason)
+			// The gate blocked the probes, so no run will carry the findings.
+			d.reportPassive(ctx, dec)
 			return true
 		}
 	}
@@ -401,6 +403,7 @@ func (d *daemon) tick(ctx context.Context) bool {
 // report exports and writes a confirmed report. The run counts as a success
 // only once the report reached every output.
 func (d *daemon) report(ctx context.Context, rep model.Report) {
+	d.passive.includePrevious(rep)
 	d.tel.RecordReport(ctx, rep)
 	if err := d.rp.emit(rep); err != nil {
 		d.tel.RecordRunFailed(ctx, telemetry.FailedReport)
@@ -421,6 +424,7 @@ func (d *daemon) reportPassive(ctx context.Context, dec monitor.Decision) {
 	if !ok {
 		return
 	}
+	d.passive.includePrevious(rep)
 	d.tel.RecordPassive(ctx, rep)
 	if err := d.rp.emit(rep); err != nil {
 		d.tel.RecordRunFailed(ctx, telemetry.FailedReport)

@@ -543,3 +543,41 @@ func TestDaemonHoldsThePassiveReportWhileThePollsFailBriefly(t *testing.T) {
 		})
 	}
 }
+
+func TestDaemonPassiveDespiteIdleGate(t *testing.T) {
+	cfg := passiveConfig()
+	cfg.IdleInterval = time.Second
+	ld := newLinkDaemon(t, cfg, false)
+	ld.gate = &schedGate{run: func(context.Context, string, time.Duration) idleGateOutcome {
+		return idleGateOutcome{reason: telemetry.GateDenied}
+	}, logf: ld.logf}
+	ld.step()
+	ld.port.Uncorrectable[pci.AERSDES]++
+	got := ld.run(10 * time.Minute)
+	if len(got) < 2 || got[0].Trigger != model.TriggerPassive || got[1].at.Sub(got[0].at) != passiveMinPace {
+		t.Fatalf("expected passive reports despite gate denial, got %+v", got)
+	}
+}
+
+func TestDaemonReportsSuccessiveUncorrectableWindows(t *testing.T) {
+	ld := newLinkDaemon(t, passiveConfig(), true)
+	ld.step()
+	ld.port.Uncorrectable[pci.AERSDES]++
+	first := ld.run(3 * time.Minute)
+	if len(first) != 1 || !strings.Contains(first[0].Causes[0].Evidence, "SDES=1") {
+		t.Fatalf("first event: %+v", first)
+	}
+	ld.port.Uncorrectable[pci.AERDLP]++
+	got := ld.run(12 * time.Minute)
+	if len(got) != 2 || got[0].at.Sub(first[0].at) != 3*time.Minute || got[1].at.Sub(got[0].at) != passiveConfig().IdleInterval {
+		t.Fatalf("want DLP at window close and once more, got %+v", got)
+	}
+	if !strings.Contains(got[0].Causes[0].Evidence, "SDES=1") || strings.Contains(got[1].Causes[0].Evidence, "SDES=1") {
+		t.Fatalf("expected one reminder of the earlier SDES: %+v", got)
+	}
+	for _, r := range got {
+		if !strings.Contains(r.Causes[0].Evidence, "DLP=1") {
+			t.Fatalf("missing DLP: %+v", r)
+		}
+	}
+}

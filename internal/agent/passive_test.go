@@ -469,7 +469,7 @@ func TestPassiveWatchPace(t *testing.T) {
 	p := newPassiveWatch(cfg, g, func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) })
 	t0 := time.Unix(1_700_000_000, 0)
 	finding := func(link string, state model.PCIeLinkState) model.PCIeLinkFinding {
-		return model.PCIeLinkFinding{Link: link, State: state, ErrorsPerMinute: 100, BudgetPerMinute: 15.36, WindowSeconds: 60,
+		return model.PCIeLinkFinding{Link: link, State: state, ErrorsPerMinute: new(100.0), BudgetPerMinute: 15.36, WindowSeconds: 60,
 			RecentWindows: 3, OverBudgetWindows: 3, OverBudgetRuns: 1, OverBudgetLongestRun: 3, RecentErrorsPerMinute: 100, RecentBudgetPerMinute: 16}
 	}
 	sample := func(fs ...model.PCIeLinkFinding) {
@@ -648,22 +648,31 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 		t.Fatal("a third report of one uncorrectable error")
 	}
 
-	// A second error while the first is still owed: the cause stands again
-	// and the report it had counts, so one more names it.
+	// Another window with exactly the same error is a fresh event.
+	// Even a late idle report of the old window cannot acknowledge it.
 	t1 := t0.Add(time.Hour)
+	down.LastEvent = t1
 	sample(down)
 	rep, _ = p.due(t1, false)
 	p.emitted(t1, rep)
 	sample()
+	next := t1.Add(4 * time.Minute)
+	down.LastEvent = next
 	sample(down)
-	if rep, ok = p.due(t1.Add(every), false); !ok || len(rep.Causes) != 1 || strings.Contains(rep.Causes[0].Evidence, "repeated") || len(rep.PCIeLinks) != 1 {
-		t.Fatalf("report %+v (due %v), want the standing finding, named once", rep, ok)
+	rep.Trigger = model.TriggerIdle
+	p.emitted(next, rep)
+	rep, ok = p.due(next, false)
+	if !ok || len(rep.Causes) != 1 || strings.Contains(rep.Causes[0].Evidence, "repeated") {
+		t.Fatalf("new event not reported immediately: %+v", rep)
 	}
-	p.emitted(t1.Add(every), rep)
+	p.emitted(next, rep)
 	sample()
-	if _, ok := p.due(t1.Add(100*every), false); ok {
-		t.Fatal("a report after two had named the error")
+	rep, ok = p.due(next.Add(every), false)
+	if !ok || !strings.HasSuffix(rep.Causes[0].Evidence, owedEvidence) {
+		t.Fatalf("new event missing its second report: %+v", rep)
 	}
+	p.emitted(next.Add(every), rep)
+	down.LastEvent = time.Time{}
 
 	// An engine run that names it counts as one of the two.
 	t2 := t1.Add(time.Hour)
@@ -703,8 +712,8 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 	if _, ok := p.due(t3.Add(100*every), false); ok {
 		t.Fatal("a sustained finding that ended is reported again")
 	}
-	if len(p.owed) != 0 || len(p.events) != 0 || len(p.counted) != 0 {
-		t.Fatalf("state left behind: owed %v events %v counted %v", p.owed, p.events, p.counted)
+	if len(p.events) != 0 {
+		t.Fatalf("events left behind: %v", p.events)
 	}
 }
 
@@ -716,7 +725,7 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 func TestPassiveWatchReportsAnUncorrectableErrorOnALinkWithAStandingCause(t *testing.T) {
 	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
 	every := passiveConfig().IdleInterval
-	rate := model.PCIeLinkFinding{Link: "pcie.rnic2", State: model.PCIeLinkSustained, ErrorsPerMinute: 100, BudgetPerMinute: 15.36, WindowSeconds: 60,
+	rate := model.PCIeLinkFinding{Link: "pcie.rnic2", State: model.PCIeLinkSustained, ErrorsPerMinute: new(100.0), BudgetPerMinute: 15.36, WindowSeconds: 60,
 		RecentWindows: 9, OverBudgetWindows: 9, OverBudgetRuns: 1, OverBudgetLongestRun: 9, RecentErrorsPerMinute: 100, RecentBudgetPerMinute: 16}
 	down := rate
 	down.State = model.PCIeLinkUncorrectable
@@ -767,8 +776,8 @@ func TestPassiveWatchReportsAnUncorrectableErrorOnALinkWithAStandingCause(t *tes
 	if !ok || len(rep.Causes) != 1 || analyzer.UncorrectableLinkCause(rep.Causes[0]) {
 		t.Fatalf("report %+v (due %v), want the rate alone", rep.Causes, ok)
 	}
-	if len(p.owed) != 0 || len(p.events) != 0 || len(p.counted) != 0 {
-		t.Fatalf("state left behind: owed %v events %v counted %v", p.owed, p.events, p.counted)
+	if len(p.events) != 0 {
+		t.Fatalf("events left behind: %v", p.events)
 	}
 }
 

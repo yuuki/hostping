@@ -28,8 +28,8 @@ becomes the notes of its GitHub Release (see
     deviations of that allowance, in three windows in a row or at three
     separate times, and still so with the two largest bursts left out; or an
     end counted a Data Link Protocol Error or a Surprise Down. The budget is
-    no sharp threshold: with random errors on a Gen4 x16 link (budget 15.36
-    a minute) the cause is never reported at or below the budget, a third of
+    no sharp threshold: in a Gen4 x16 simulation (budget 15.36
+    a minute) the monitor reported no findings at or below budget, a third of
     the time at 17 a minute and nearly always from 18. One burst of errors,
     or two, is a logged hint, not a cause. A link faster than 32 GT/s is
     judged for uncorrectable errors only. The cause stands while the windows
@@ -37,6 +37,11 @@ becomes the notes of its GitHub Release (see
     changes no path or link status and no other cause, and the packaged
     alerting rules ticket it without paging. A bottleneck the probes measure
     at the same link is reported next to it under its own code.
+  - Each PCI function has its own rate history. A gap or reset preserves
+    confirmed uncorrectable errors. When no end has a complete window,
+    `pcie_links` omits `errors_per_minute`. Each new window with uncorrectable
+    errors triggers a report, even during the preceding event's repeat
+    interval. Denying an idle probe still allows passive reports.
   - These causes are written between runs as a report with `"trigger"` and
     `"mode"` `"passive"`, empty `paths` and `links`, at once and then once per
     `--idle-interval` while they stand, also while the monitor's polls fail

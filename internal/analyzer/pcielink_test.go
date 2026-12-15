@@ -16,7 +16,7 @@ import (
 func linkFinding(link string, state model.PCIeLinkState) model.PCIeLinkFinding {
 	f := model.PCIeLinkFinding{
 		Link: link, State: state,
-		ErrorsPerMinute: 412, BudgetPerMinute: 15.36, WindowSeconds: 60,
+		ErrorsPerMinute: new(412.0), BudgetPerMinute: 15.36, WindowSeconds: 60,
 		RecentWindows: 3, OverBudgetWindows: 3, OverBudgetRuns: 1, OverBudgetLongestRun: 3, RecentErrorsPerMinute: 412, RecentBudgetPerMinute: 16,
 		Ends: []model.PCIeLinkEnd{
 			{BDF: "0000:16:00.0", Port: true},
@@ -24,7 +24,7 @@ func linkFinding(link string, state model.PCIeLinkState) model.PCIeLinkFinding {
 		},
 	}
 	if state == model.PCIeLinkUncorrectable {
-		f.ErrorsPerMinute, f.OverBudgetWindows, f.OverBudgetRuns, f.OverBudgetLongestRun, f.RecentErrorsPerMinute = 0, 0, 0, 0, 0
+		f.ErrorsPerMinute, f.OverBudgetWindows, f.OverBudgetRuns, f.OverBudgetLongestRun, f.RecentErrorsPerMinute = new(0.0), 0, 0, 0, 0
 		f.Ends = []model.PCIeLinkEnd{{BDF: "0000:16:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": 1}}}
 	}
 	return f

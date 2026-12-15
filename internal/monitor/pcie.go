@@ -147,19 +147,10 @@ type pcieLinkTrack struct {
 	// correctable errors are judged at (pcieTooFast), "" without one. Such
 	// a window has no budget, whatever its other samples read.
 	winFast string
-	// recent is the last model.PCIeRecentWindows judged windows, the oldest
-	// first. A window that is unknown or has no budget empties it.
-	recent []pcieWindowCount
-	// hot is set once the errors of recent exceed what the budget allows
-	// them by more than chance explains (pcieWindowSummary.beyondChance),
-	// and sustained once they are also more than a burst or two (repeated
-	// and beyondTwoBursts). Both stay set until the errors of recent are
-	// within what the budget allows them: a link is not accused, and not
-	// cleared, on the noise of a count near its budget.
-	hot, sustained bool
 	// uncorrectable counts down the measured windows an uncorrectable link
 	// error still stands for.
 	uncorrectable int
+	lastEvent     time.Time
 	// finding is the link's standing finding, nil without one.
 	finding *model.PCIeLinkFinding
 	// unjudged is why the link's rate had no budget when that was last
@@ -171,7 +162,7 @@ type pcieLinkTrack struct {
 	sinceLog int
 }
 
-// pcieWindowCount is one judged window of a link: what its worse end
+// pcieWindowCount is one judged window of a function: what that end
 // counted, and what the budget allowed a window of its length.
 type pcieWindowCount struct {
 	errors  uint64
@@ -191,7 +182,7 @@ func (c pcieWindowCount) far() bool { return beyondChance(float64(c.errors), c.a
 
 // pcieEndTrack is one function's counters across samples.
 type pcieEndTrack struct {
-	port bool
+	rate pcieRate
 	// prev is the previous sample's counts, valid when have.
 	prev pci.LinkErrors
 	have bool
@@ -266,7 +257,7 @@ func (w *pcieWatch) observe(now time.Time, samples []PCIeLinkSample) model.PCIeP
 func (w *pcieWatch) difference(now time.Time, link string, t *pcieLinkTrack, e PCIeEndSample) (cor, unc uint64, ok bool) {
 	et := t.ends[e.BDF]
 	if et == nil {
-		et = &pcieEndTrack{port: e.Port}
+		et = &pcieEndTrack{unc: map[string]uint64{}}
 		t.ends[e.BDF] = et
 	}
 	if e.Err != nil {
@@ -312,7 +303,9 @@ func (w *pcieWatch) difference(now time.Time, link string, t *pcieLinkTrack, e P
 // rebaseline starts the function's differencing over at now.
 func (et *pcieEndTrack) rebaseline(now time.Time) {
 	et.since = now
-	et.cor, et.unc = map[string]uint64{}, map[string]uint64{}
+	// A reset invalidates the rate window, but cannot erase a DLP or
+	// Surprise Down already measured between two valid samples.
+	et.cor = map[string]uint64{}
 }
 
 // rowDeltas is how far each row of cur moved from prev, for the rows that
@@ -335,9 +328,46 @@ func rowDeltas(prev, cur map[string]uint64) (map[string]uint64, bool) {
 	return out, true
 }
 
-// closeWindow judges the window of link s that ends at now and starts the
-// next one. An end counts for the window only when it was differenced on
-// every sample of it; a window no end counts for is unknown.
+// pcieRate tracks a single PCI function. Picking the larger count on
+// each window before summing would systematically overestimate the rate.
+type pcieRate struct {
+	recent []pcieWindowCount
+	state  model.PCIeLinkState
+}
+
+func (r *pcieRate) judge(count uint64, budget, seconds float64) pcieWindowSummary {
+	if budget <= 0 {
+		*r = pcieRate{}
+		return pcieWindowSummary{}
+	}
+	r.recent = append(r.recent, pcieWindowCount{errors: count, allowed: math.Ceil(budget) * seconds / 60, minutes: seconds / 60})
+	if len(r.recent) > model.PCIeRecentWindows {
+		r.recent = r.recent[1:]
+	}
+	sum := summarizeWindows(r.recent)
+	// A finding needs a margin to start but stands until the excess ends.
+	switch {
+	case !sum.exceeds():
+		r.state = ""
+	case sum.beyondChance() && sum.repeated() && sum.beyondTwoBursts():
+		r.state = model.PCIeLinkSustained
+	case sum.beyondChance() && r.state == "":
+		r.state = model.PCIeLinkSuspect
+	}
+	return sum
+}
+
+// Prefer a verdict over a hint, then the higher rate over the whole
+// history. Keep the first end in discovery order on ties.
+func (r pcieRate) strongerThan(other pcieRate, sum, otherSum pcieWindowSummary) bool {
+	if r.state != other.state {
+		return r.state == model.PCIeLinkSustained || other.state == ""
+	}
+	return sum.rate() > otherSum.rate()
+}
+
+// closeWindow judges complete rate windows independently. An uncorrectable
+// delta is evidence even if its function went away during the window.
 func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrack) {
 	elapsed := now.Sub(t.winStart).Seconds()
 	budget := t.winBudget
@@ -345,26 +375,33 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 		budget = 0
 	}
 	var ends []model.PCIeLinkEnd
-	var worst uint64
-	uncorrectable := false
+	var best pcieRate
+	var sum pcieWindowSummary
+	var rate *float64
+	uncorrectable, dropped := false, false
 	for _, e := range s.Ends {
 		et := t.ends[e.BDF]
-		if et == nil || !et.have {
-			continue
-		}
-		whole := !et.since.After(t.winStart)
+		whole := et.have && !et.since.After(t.winStart)
 		cor, unc := et.cor, et.unc
 		et.cor, et.unc = map[string]uint64{}, map[string]uint64{}
-		if !whole {
-			continue
+		if whole {
+			// One bit error can set several status bits. Count only the
+			// largest row of each function for the rate verdict.
+			count := maxRow(cor)
+			summary := et.rate.judge(count, budget, elapsed)
+			current := float64(count) * 60 / elapsed
+			if rate == nil || et.rate.strongerThan(best, summary, sum) || (budget == 0 && current > *rate) {
+				best, sum, rate = et.rate, summary, &current
+			}
+		} else {
+			dropped = dropped || et.rate.state != ""
+			et.rate = pcieRate{}
+			cor = nil
+			if len(unc) == 0 {
+				continue
+			}
 		}
-		// The kernel adds one to every row whose status bit an error report
-		// carries, and one bit error can show in more than one (a corrupted
-		// TLP as Receiver Error and Bad TLP, a lost ACK as Bad DLLP and a
-		// replay timeout). The rows are therefore not added: the largest
-		// one is the least number of errors the end saw.
-		worst = max(worst, maxRow(cor))
-		uncorrectable = uncorrectable || sumRows(unc) > 0
+		uncorrectable = uncorrectable || len(unc) > 0
 		end := model.PCIeLinkEnd{BDF: e.BDF, Port: e.Port}
 		if len(cor) > 0 {
 			end.Correctable = cor
@@ -382,14 +419,13 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 	if len(ends) == 0 {
 		// Unknown is not within budget: what the windows before showed ends
 		// here, and so does a finding, whose evidence is no longer current.
-		t.recent, t.hot, t.sustained, t.uncorrectable, t.finding = nil, false, false, 0, nil
+		t.uncorrectable, t.finding = 0, nil
 		if before != "" {
 			w.logf("hostping: pcie: %s: its AER counters were not read throughout the last window; the %s finding is dropped, not cleared", s.Link, before)
 		}
 		return
 	}
 
-	rate := float64(worst) * 60 / elapsed
 	ended := ""
 	if budget <= 0 {
 		// No negotiated link, one faster than is judged, or --pcie-ber 0:
@@ -397,7 +433,6 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 		// now. Like an unknown window, that ends what the windows before
 		// showed and a suspect or sustained finding; it is not a window
 		// within the budget.
-		t.recent, t.hot, t.sustained = nil, false, false
 		ended = "its link-error rate can no longer be judged"
 		if w.ber > 0 {
 			if why := pcieNoBudget(t.winFast); why != t.unjudged {
@@ -407,50 +442,30 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 		}
 	} else {
 		t.unjudged = ""
-		allowed := math.Ceil(budget)
-		t.recent = append(t.recent, pcieWindowCount{errors: worst, allowed: allowed * elapsed / 60, minutes: elapsed / 60})
-		if len(t.recent) > model.PCIeRecentWindows {
-			t.recent = t.recent[len(t.recent)-model.PCIeRecentWindows:]
-		}
-	}
-	sum := summarizeWindows(t.recent)
-	switch {
-	case !sum.exceeds():
-		// The windows looked back over hold no more errors than the budget
-		// allows them: whatever some of them counted, the link runs within
-		// its budget, and a finding ends.
-		t.hot, t.sustained = false, false
-		if len(t.recent) > 0 {
-			ended = fmt.Sprintf("the link errors of its last %d windows are within what the budget allows them", len(t.recent))
-		}
-	case sum.beyondChance():
-		t.hot = true
-		if sum.repeated() && sum.beyondTwoBursts() {
-			t.sustained = true
+		if dropped {
+			ended = "the end with the earlier finding was not measured throughout the window"
+		} else if best.state == "" && before != "" {
+			ended = fmt.Sprintf("the link errors of its last %d windows are within what the budget allows them", len(best.recent))
 		}
 	}
 	if uncorrectable {
 		t.uncorrectable = model.PCIeSustainWindows
+		t.lastEvent = now
 	} else if t.uncorrectable > 0 {
 		t.uncorrectable--
 	}
 
-	state := model.PCIeLinkState("")
-	switch {
-	case t.uncorrectable > 0:
+	state := best.state
+	if t.uncorrectable > 0 {
 		state = model.PCIeLinkUncorrectable
-	case t.sustained:
-		state = model.PCIeLinkSustained
-	case t.hot:
-		state = model.PCIeLinkSuspect
 	}
 	if state == "" {
 		t.finding = nil
 	} else {
 		t.finding = &model.PCIeLinkFinding{
-			Link: s.Link, State: state,
+			Link: s.Link, State: state, LastEvent: t.lastEvent,
 			ErrorsPerMinute: rate, BudgetPerMinute: budget,
-			RecentWindows: len(t.recent), OverBudgetWindows: sum.over, OverBudgetRuns: sum.runs, OverBudgetLongestRun: sum.longest,
+			RecentWindows: len(best.recent), OverBudgetWindows: sum.over, OverBudgetRuns: sum.runs, OverBudgetLongestRun: sum.longest,
 			RecentErrorsPerMinute: sum.rate(), RecentBudgetPerMinute: sum.allowedRate(),
 			WindowSeconds: elapsed, Ends: ends,
 		}
@@ -470,7 +485,7 @@ func (w *pcieWatch) closeWindow(now time.Time, s PCIeLinkSample, t *pcieLinkTrac
 	// again when another burst comes, at most once per the windows it looks
 	// back over.
 	t.sinceLog++
-	if state == model.PCIeLinkSuspect && t.sinceLog >= model.PCIeRecentWindows && len(t.recent) > 0 && t.recent[len(t.recent)-1].far() {
+	if state == model.PCIeLinkSuspect && t.sinceLog >= model.PCIeRecentWindows && len(best.recent) > 0 && best.recent[len(best.recent)-1].far() {
 		w.logf("hostping: pcie: %s: %s (%s): still a hint, no verdict", s.Link, state, t.finding.Evidence())
 		t.sinceLog = 0
 	}
@@ -505,7 +520,7 @@ type pcieWindowSummary struct {
 	// runs how many separate times that was, windows in a row counting as
 	// one; longest the most windows in a row.
 	over, runs, longest int
-	// errors is what the worse end counted across them, allowed what the
+	// errors is what this end counted across them, allowed what the
 	// budget allowed them, and minutes how long they were.
 	errors  uint64
 	allowed float64
@@ -630,14 +645,6 @@ func (w *pcieWatch) logState(link string, before model.PCIeLinkState, f *model.P
 		verdict = "reported as " + model.CausePCIeLinkErrors
 	}
 	w.logf("hostping: pcie: %s: %s (%s): %s", link, f.State, f.Evidence(), verdict)
-}
-
-func sumRows(m map[string]uint64) uint64 {
-	var n uint64
-	for _, v := range m {
-		n += v
-	}
-	return n
 }
 
 func maxRow(m map[string]uint64) uint64 {

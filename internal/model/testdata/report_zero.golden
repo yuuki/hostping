@@ -86,7 +86,6 @@
     {
       "link": "",
       "state": "",
-      "errors_per_minute": 0,
       "recent_windows": 0,
       "over_budget_windows": 0,
       "over_budget_runs": 0,

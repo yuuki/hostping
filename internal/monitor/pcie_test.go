@@ -189,7 +189,7 @@ func TestPCIeWatchSuspectThenSustainedThenEnds(t *testing.T) {
 		}
 		f := s.last.Findings[0]
 		if f.OverBudgetWindows != i+1 || f.OverBudgetRuns != 1 || f.OverBudgetLongestRun != i+1 || f.RecentWindows != i+1 ||
-			f.ErrorsPerMinute != 100 || f.BudgetPerMinute != 15.36 || f.RecentErrorsPerMinute != 100 || f.RecentBudgetPerMinute != 16 || f.WindowSeconds != 60 {
+			f.ErrorsPerMinute == nil || *f.ErrorsPerMinute != 100 || f.BudgetPerMinute != 15.36 || f.RecentErrorsPerMinute != 100 || f.RecentBudgetPerMinute != 16 || f.WindowSeconds != 60 {
 			t.Fatalf("window %d finding %+v", i+1, f)
 		}
 		if len(f.Ends) != 2 || f.Ends[0].BDF != scriptPort || !f.Ends[0].Port || f.Ends[0].Correctable != nil ||
@@ -209,7 +209,7 @@ func TestPCIeWatchSuspectThenSustainedThenEnds(t *testing.T) {
 		if s.minute(0); s.state() != model.PCIeLinkSustained {
 			t.Fatalf("quiet window %d: state %q, want the sustained finding to stand on 400 errors in %d windows", i, s.state(), 4+i)
 		}
-		if f := s.last.Findings[0]; f.OverBudgetWindows != 4 || f.OverBudgetLongestRun != 4 || f.ErrorsPerMinute != 0 || f.RecentErrorsPerMinute <= f.RecentBudgetPerMinute {
+		if f := s.last.Findings[0]; f.OverBudgetWindows != 4 || f.OverBudgetLongestRun != 4 || f.ErrorsPerMinute == nil || *f.ErrorsPerMinute != 0 || f.RecentErrorsPerMinute <= f.RecentBudgetPerMinute {
 			t.Fatalf("quiet window %d finding %+v, want the last window's rate and the four windows over the budget", i, f)
 		}
 	}
@@ -572,7 +572,7 @@ func TestPCIeWatchCountsAnEndByItsLargestRow(t *testing.T) {
 	// The largest row is the count, whatever the others hold: 200 Bad TLPs
 	// and 150 Receiver Errors are 200 errors.
 	s.dev.Correctable[pci.AERRxErr] += 150
-	if s.minute(200); s.state() != model.PCIeLinkSuspect || s.last.Findings[0].ErrorsPerMinute != 200 {
+	if s.minute(200); s.state() != model.PCIeLinkSuspect || s.last.Findings[0].ErrorsPerMinute == nil || *s.last.Findings[0].ErrorsPerMinute != 200 {
 		t.Fatalf("200 Bad TLPs and 150 Receiver Errors: %+v, want a suspect at 200 a minute", s.last.Findings)
 	}
 	// The same count split over five rows of 40 is 40 errors, as far as the
@@ -585,7 +585,7 @@ func TestPCIeWatchCountsAnEndByItsLargestRow(t *testing.T) {
 		}
 		t5.minute(40)
 	}
-	if t5.state() != model.PCIeLinkSustained || t5.last.Findings[0].ErrorsPerMinute != 40 {
+	if t5.state() != model.PCIeLinkSustained || t5.last.Findings[0].ErrorsPerMinute == nil || *t5.last.Findings[0].ErrorsPerMinute != 40 {
 		t.Fatalf("five rows of 40: %+v, want sustained at 40 a minute", t5.last.Findings)
 	}
 }
@@ -672,7 +672,7 @@ func TestPCIeWatchJudgesTheWorseEnd(t *testing.T) {
 		t.Fatalf("state %q, want sustained on the port's count", s.state())
 	}
 	f := s.last.Findings[0]
-	if f.ErrorsPerMinute != 30 || f.Ends[0].Correctable[pci.AERTimeout] != 30 || f.Ends[1].Correctable != nil {
+	if f.ErrorsPerMinute == nil || *f.ErrorsPerMinute != 30 || f.Ends[0].Correctable[pci.AERTimeout] != 30 || f.Ends[1].Correctable != nil {
 		t.Fatalf("finding %+v, want 30/min counted at the port", f)
 	}
 }
@@ -748,12 +748,12 @@ func TestPCIeWatchCounterReset(t *testing.T) {
 	if s.state() != model.PCIeLinkUncorrectable {
 		t.Fatalf("state %q, want uncorrectable from the port", s.state())
 	}
-	if f := s.last.Findings[0]; len(f.Ends) != 1 || f.Ends[0].BDF != scriptPort || f.ErrorsPerMinute != 0 {
+	if f := s.last.Findings[0]; len(f.Ends) != 1 || f.Ends[0].BDF != scriptPort || f.ErrorsPerMinute == nil || *f.ErrorsPerMinute != 0 {
 		t.Fatalf("finding %+v, want the port only: the device was re-baselined inside the window", f)
 	}
 	// From the next window on the device counts again.
 	s.minute(600)
-	if f := s.last.Findings[0]; len(f.Ends) != 2 || f.ErrorsPerMinute != 600 {
+	if f := s.last.Findings[0]; len(f.Ends) != 2 || f.ErrorsPerMinute == nil || *f.ErrorsPerMinute != 600 {
 		t.Fatalf("next window %+v, want the device measured again", f)
 	}
 }
@@ -930,7 +930,7 @@ func TestPCIeWatchLongInterval(t *testing.T) {
 	if s.state() != model.PCIeLinkSustained {
 		t.Fatalf("state %q, want sustained", s.state())
 	}
-	if f := s.last.Findings[0]; f.ErrorsPerMinute != 20 || f.WindowSeconds != 600 || f.RecentErrorsPerMinute != 20 || f.RecentBudgetPerMinute != 16 {
+	if f := s.last.Findings[0]; f.ErrorsPerMinute == nil || *f.ErrorsPerMinute != 20 || f.WindowSeconds != 600 || f.RecentErrorsPerMinute != 20 || f.RecentBudgetPerMinute != 16 {
 		t.Fatalf("finding %+v", f)
 	}
 	short := newLinkScript(t, 1e-12)
@@ -1744,7 +1744,7 @@ func TestMonitorPCIeFromSysfs(t *testing.T) {
 		t.Fatalf("findings %+v", last.Findings)
 	}
 	f := last.Findings[0]
-	if f.Link != "pcie.gpu0" || f.State != model.PCIeLinkSustained || f.ErrorsPerMinute != 60 || f.OverBudgetWindows != 3 {
+	if f.Link != "pcie.gpu0" || f.State != model.PCIeLinkSustained || f.ErrorsPerMinute == nil || *f.ErrorsPerMinute != 60 || f.OverBudgetWindows != 3 {
 		t.Fatalf("finding %+v, want pcie.gpu0 sustained at 60/min", f)
 	}
 	want := "60 link errors/min against a budget of 16/min in the last window; 60/min across the last 3 windows against the 16/min the budget allows them, over it in 3 of them (1 time, at most 3 in a row); 0000:41:00.0: BadTLP=60; last window 60s"
@@ -1780,6 +1780,63 @@ func TestSysfsPollHandsThePassiveReadingOnWithoutTheRNIC(t *testing.T) {
 		// counters has its series, at no error.
 		if i == 1 && len(d.PCIe.Errors) == 0 {
 			t.Fatalf("poll %d: no link differenced: %+v", i, d.PCIe)
+		}
+	}
+}
+
+func TestPCIeWatchKeepsUncorrectableAcrossGap(t *testing.T) {
+	for _, kind := range []string{"read failure", "reset", "both ends lost"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newLinkScript(t, 1e-12)
+			s.sample(0)
+			s.dev.Uncorrectable[pci.AERDLP]++
+			got := s.sample(10 * time.Second)
+			if len(got.Errors) != 1 || got.Errors[0].Uncorrectable != 1 {
+				t.Fatalf("missing DLP delta: %+v", got)
+			}
+			switch kind {
+			case "read failure":
+				s.devErr = pci.ErrAERUnreadable
+			case "reset":
+				s.dev = zeroErrors()
+			case "both ends lost":
+				s.devErr, s.portErr = pci.ErrAERUnreadable, pci.ErrAERUnreadable
+			}
+			s.sample(20 * time.Second)
+			if kind == "read failure" {
+				s.devErr = nil
+			}
+			s.sample(10 * time.Second)
+			s.sample(20 * time.Second)
+			if s.state() != model.PCIeLinkUncorrectable || !strings.Contains(s.last.Findings[0].Evidence(), scriptDev+": uncorrectable DLP=1") {
+				t.Fatalf("lost the observed DLP: %+v", s.last.Findings)
+			}
+			if f := s.last.Findings[0]; (f.ErrorsPerMinute == nil) != (kind == "both ends lost") {
+				t.Fatalf("unexpected correctable rate availability: %+v", f)
+			}
+			s.devErr, s.portErr = nil, nil
+			s.minute(0)
+			for _, f := range s.last.Findings {
+				if strings.Contains(f.Evidence(), "DLP=1") {
+					t.Fatal("DLP counted twice")
+				}
+			}
+		})
+	}
+}
+
+func TestPCIeWatchDoesNotCombineAlternatingEnds(t *testing.T) {
+	s := newLinkScript(t, 1e-12)
+	s.sample(0)
+	for i := range 30 {
+		if i%2 == 0 {
+			s.dev.Correctable[pci.AERBadTLP] += 30
+		} else {
+			s.port.Correctable[pci.AERBadTLP] += 30
+		}
+		s.sample(time.Minute)
+		if s.state() == model.PCIeLinkSustained {
+			t.Fatalf("combined both directions at window %d: %+v", i, s.last.Findings)
 		}
 	}
 }
