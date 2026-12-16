@@ -29,7 +29,7 @@ func TestSimVerbDurationsDriveSlowMR(t *testing.T) {
 			if err := w.ApplyFault(tc.fault); err != nil {
 				t.Fatal(err)
 			}
-			p := zigprobe.Prober{Sim: w, Graph: g, Iters: 16, TimeoutMS: 1000}
+			p := zigprobe.SimProber{Prober: zigprobe.Prober{Iters: 16, TimeoutMS: 1000}, World: w, Graph: g}
 			e := engine.New(config.Defaults(), g, p)
 			e.Logf = func(string, ...any) {}
 			// The cause needs the GPU slow in two consecutive idle runs.

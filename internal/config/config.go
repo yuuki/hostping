@@ -4,9 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/yuuki/hostping/internal/baseline"
@@ -150,6 +147,28 @@ type Config struct {
 	// aggregated over (ToN'24 §IV-A-2: 20 s).
 	MutualWindow time.Duration
 
+	// PCIeInterval is how often the daemon's hardware monitor reads, without
+	// sending a probe, the negotiated link and the AER link-error counters
+	// of the PCIe links its probes cross (internal/monitor/pcie.go). Zero, the
+	// default, leaves the passive reading off; at most MaxPCIeInterval. It
+	// is opt-in because its error-rate verdict has not been exercised on
+	// hardware: a platform that counts link errors at a steady low rate, or
+	// a mistake in which function's counters stand for which link, would
+	// otherwise read as pcie_link_errors on every host.
+	PCIeInterval time.Duration
+	// PCIeBER is the bit error ratio a PCIe link is allowed: a link whose
+	// end counts more link errors per minute than this ratio gives at the
+	// link's speed and width is over its budget. Zero turns the rate verdict
+	// off, leaving the uncorrectable link errors and the negotiated link; at
+	// most MaxPCIeBER.
+	PCIeBER float64
+	// PCIeProbeInterval lets a passive finding on a PCIe link start a
+	// busy-mode run of only the RNICs whose probes cross that link, on a
+	// host that is not idle, at most once per interval and link (and never
+	// inside BusyCooldown). Zero, the default, sends no probe for a passive
+	// finding. It needs PCIeInterval.
+	PCIeProbeInterval time.Duration
+
 	OTLPEndpoint string
 	// OTLPInsecure is --otlp-insecure, honoured only when OTLPInsecureSet: unset,
 	// the transport follows the endpoint's scheme, OTEL_EXPORTER_OTLP_INSECURE,
@@ -254,6 +273,7 @@ func Defaults() Config {
 		MutualTransport:      model.MutualTransportRC,
 		MutualTimeout:        500 * time.Millisecond,
 		MutualWindow:         20 * time.Second,
+		PCIeBER:              1e-12,
 		PrometheusAddr:       ":9464",
 		MetricsVerbDurations: true,
 		DriftTh:              0.05,
@@ -301,7 +321,7 @@ func (c Config) TelemetryExporters() (prometheusAddr, otlpEndpoint string) {
 
 func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.Sim, "sim", c.Sim, "run against the in-process intra-host simulator")
-	fs.StringVar(&c.SimFault, "fault", c.SimFault, "simulator fault (e.g. rnic_pcie:rnic0, gpu_pcie:gpu0, upi, mesh:0-1, acs, ats, mem_flap:mem0, connect_fail:rnic0, flap:rnic0, tor, isolate:rnic3, compute_mode:gpu3, fast_rp:rp.0,rp.1)")
+	fs.StringVar(&c.SimFault, "fault", c.SimFault, "simulator fault (e.g. rnic_pcie:rnic0, gpu_pcie:gpu0, upi, mesh:0-1, acs, ats, mem_flap:mem0, connect_fail:rnic0, flap:rnic0, tor, isolate:rnic3, compute_mode:gpu3, fast_rp:rp.0,rp.1, aer:pcie.gpu3)")
 	fs.StringVar(&c.TopologyName, "topology", c.TopologyName, "built-in topology name (fig2; fig2-rails: the same host with one rail per RNIC; fig2-snc: the same host with sub-NUMA clustering, two NUMA nodes per package)")
 	fs.StringVar(&c.TopologyFile, "topology-file", c.TopologyFile, "JSON topology file")
 	fs.Var((*rnicList)(&c.ExcludeRNICs), "exclude-rnic", "RDMA device to leave out of discovery, by IB device name (mlx5_3) or PCI address (0000:3c:00.1), repeatable or comma-separated: never probed, paired or exported (e.g. a fabric-management HCA). A name that matches no device fails start-up")
@@ -329,6 +349,9 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.MutualTimeout, "mutual-timeout", c.MutualTimeout, "wait for one mutual probe's reply before it counts as a timeout (ToN'24: 500ms)")
 	fs.DurationVar(&c.MutualInterval, "mutual-interval", c.MutualInterval, "daemon: every RNIC probes one random peer this often (opt-in, 0 = off: pairs are probed in a burst per engine run; ToN'24 recommends 100ms)")
 	fs.DurationVar(&c.MutualWindow, "mutual-window", c.MutualWindow, "daemon: sliding window of the scheduled mutual probe's timeout ratio (ToN'24: 20s)")
+	fs.Var(&boundedDuration{p: &c.PCIeInterval, max: MaxPCIeInterval}, "pcie-interval", "daemon: read, without sending a probe, the negotiated link and the AER link-error counters of the PCIe links the probes cross this often, and report a link that trained below its capability (rnic_pcie_failure, gpu_pcie_failure) or counts link errors beyond --pcie-ber (pcie_link_errors) when it shows, not at the next run (opt-in, 0 = off; at most 10m; e.g. 10s)")
+	fs.Var(&boundedFloat{p: &c.PCIeBER, max: MaxPCIeBER}, "pcie-ber", "bit error ratio a PCIe link is allowed, for --pcie-interval: an end of a link that counts more AER link errors per minute than this ratio gives at the link's negotiated speed and width is over its budget in that window, and a link whose last 30 windows hold more errors than the budget allows them by more than chance explains, in three windows in a row or at three separate times, is reported as pcie_link_errors; the budget is no sharp threshold, and a link faster than 32 GT/s is held to none (0 = judge no rate, only uncorrectable link errors; at most 1e-6)")
+	fs.Var(&boundedDuration{p: &c.PCIeProbeInterval, max: MaxPCIeProbeInterval}, "pcie-probe-interval", "daemon: on a host that is not idle, a PCIe link with a passive finding (--pcie-interval) starts a busy-mode run of only the RNICs whose probes cross that link, at most once per link and interval and never inside --busy-cooldown (opt-in, 0 = a passive finding sends no probe; at most 24h; beyond the papers)")
 	fs.Float64Var(&c.AbnormalTh, "abnormal-th", c.AbnormalTh, "path abnormality threshold")
 	fs.Var(&boundedDuration{p: &c.LatencyFloor, max: MaxLatencyFloor}, "latency-floor", fmt.Sprintf("least excess over the sibling median, on top of --abnormal-th, for a path's small-message latency to be judged abnormal against its siblings (sweep, recheck and locality shift); raise it where healthy paths jitter by more between runs (at most %dus; a set baseline LAT has no floor)", MaxLatencyFloor/time.Microsecond))
 	fs.Float64Var(&c.PFCHigh, "pfc-high", c.PFCHigh, "Tx pause duration ratio that triggers busy diagnosis")
@@ -400,6 +423,16 @@ func (c Config) ValidateIdleGate() error {
 	return nil
 }
 
+// ValidatePCIe rejects a targeted probe trigger with nothing to trigger it:
+// --pcie-probe-interval acts on the findings of the passive reading, which
+// --pcie-interval turns on.
+func (c Config) ValidatePCIe() error {
+	if c.PCIeProbeInterval > 0 && c.PCIeInterval <= 0 {
+		return fmt.Errorf("--pcie-probe-interval needs --pcie-interval: it probes the links the passive reading has a finding on")
+	}
+	return nil
+}
+
 // ValidateDrift rejects drift tracking that could not keep its history: it
 // compares readings months apart, so without a --state-dir to keep them in
 // there is nothing to track. A one-shot run tracks nothing and is not
@@ -420,221 +453,6 @@ func (c Config) ValidateDrift() error {
 // Overrides is the user-supplied baseline table (partial). Empty when nothing is set.
 func (c Config) Overrides() (baseline.Overlay, error) {
 	return baseline.Load(c.BaselineFile, c.BaselineSpecs)
-}
-
-// uint32Value is the probe-sized counterpart of flag's Uint64Var: the probe ABI
-// takes uint32 iteration counts and message sizes, so an out-of-range value is
-// a flag error, not a silent truncation.
-type uint32Value uint32
-
-func (v *uint32Value) String() string {
-	if v == nil {
-		return "0"
-	}
-	return strconv.FormatUint(uint64(*v), 10)
-}
-
-func (v *uint32Value) Set(s string) error {
-	n, err := strconv.ParseUint(s, 10, 32)
-	if err != nil {
-		return err
-	}
-	*v = uint32Value(n)
-	return nil
-}
-
-// MaxLargeMsgBytes bounds --large-msg. Every loopback probe allocates and
-// registers two buffers of this size (host DRAM, or GPU memory for a GDR
-// endpoint) per path, so an unbounded value turns a typo into a large pinned
-// allocation on every run. 16 MiB is 64x the default, far more than a 400 Gb/s
-// transfer needs to dominate Tproc + Lat_host in Eq.1 - Eq.2.
-const MaxLargeMsgBytes = 16 << 20
-
-// MaxIters bounds --iters: the Zig loopback probe times at most this many
-// WRITE pairs (zig/src/verbs_linux.zig sizes its sample arrays for 512 and
-// clamps anything larger), so a value above it would be silently cut down.
-const MaxIters = 512
-
-// MaxMutualMsgBytes bounds --mutual-msg: the Zig mutual probe sizes its
-// registered buffers for at most 4 KiB (zig/src/verbs.zig), the largest RoCE
-// MTU a single UD message can fill.
-const MaxMutualMsgBytes = 4096
-
-// boundedUint32 is a uint32Value that also rejects values outside [min, max],
-// for probe sizes whose buffers have a fixed or sane upper limit.
-type boundedUint32 struct {
-	p        *uint32
-	min, max uint32
-}
-
-func (v *boundedUint32) String() string {
-	if v == nil || v.p == nil {
-		return "0"
-	}
-	return strconv.FormatUint(uint64(*v.p), 10)
-}
-
-func (v *boundedUint32) Set(s string) error {
-	n, err := strconv.ParseUint(s, 10, 32)
-	if err != nil {
-		return err
-	}
-	if n < uint64(v.min) || n > uint64(v.max) {
-		return fmt.Errorf("%d out of range [%d, %d]", n, v.min, v.max)
-	}
-	*v.p = uint32(n)
-	return nil
-}
-
-// MaxMemWarmup bounds --mem-warmup: the warm-up runs once per host-memory
-// path of every run, so a typo must not turn into seconds of CPU and memory
-// traffic per path. The Zig probe applies the same cap.
-const MaxMemWarmup = time.Second
-
-// MaxIdleGateTimeout bounds --idle-gate-timeout. The gate runs inside the
-// poll loop, which completes no poll while it waits, so a gate must answer
-// well within the /healthz stall limit (telemetry.LivenessFloor, 30 s).
-const MaxIdleGateTimeout = 20 * time.Second
-
-// MaxLatencyFloor bounds --latency-floor. A small-message p50 is a few µs,
-// so a floor this high already turns the sibling latency verdict off.
-const MaxLatencyFloor = 10 * time.Microsecond
-
-// MaxUPIBytesPerFlit bounds --upi-bytes-per-flit: one count never carries more
-// than a 64-byte cache line.
-const MaxUPIBytesPerFlit = 64
-
-// MinDriftTh and MaxDriftTh bound --drift-th. Below 1% the run-to-run
-// spread of a healthy path decides; a path half as fast as its own
-// reference is far past its distance baseline already.
-const (
-	MinDriftTh = 0.01
-	MaxDriftTh = 0.5
-)
-
-// boundedFloat is a float64 flag that rejects values outside [min, max].
-type boundedFloat struct {
-	p        *float64
-	min, max float64
-}
-
-func (v *boundedFloat) String() string {
-	if v == nil || v.p == nil {
-		return "0"
-	}
-	return strconv.FormatFloat(*v.p, 'g', -1, 64)
-}
-
-func (v *boundedFloat) Set(s string) error {
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return err
-	}
-	if !(f >= v.min && f <= v.max) {
-		return fmt.Errorf("%v out of range [%v, %v]", f, v.min, v.max)
-	}
-	*v.p = f
-	return nil
-}
-
-// boundedDuration is a time.Duration flag that rejects values outside
-// [0, max].
-type boundedDuration struct {
-	p   *time.Duration
-	max time.Duration
-}
-
-func (v *boundedDuration) String() string {
-	if v == nil || v.p == nil {
-		return "0s"
-	}
-	return v.p.String()
-}
-
-func (v *boundedDuration) Set(s string) error {
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return err
-	}
-	if d < 0 || d > v.max {
-		return fmt.Errorf("%v out of range [0s, %v]", d, v.max)
-	}
-	*v.p = d
-	return nil
-}
-
-// enumValue is a flag whose value is one of a fixed set of words, case
-// included (--mutual-scope, --mutual-transport, --report-format). what names
-// the flag in the error a value outside the set produces, e.g. "mutual
-// scope" for `unknown mutual scope "x" (want rail or host)`.
-type enumValue[T ~string] struct {
-	p       *T
-	allowed []T
-	what    string
-}
-
-func (v *enumValue[T]) String() string {
-	if v == nil || v.p == nil {
-		return ""
-	}
-	return string(*v.p)
-}
-
-func (v *enumValue[T]) Set(s string) error {
-	if !slices.Contains(v.allowed, T(s)) {
-		return fmt.Errorf("unknown %s %q (want %s)", v.what, s, oneOf(v.allowed))
-	}
-	*v.p = T(s)
-	return nil
-}
-
-// oneOf lists the allowed words as prose: "rail or host", "json, pretty or
-// none".
-func oneOf[T ~string](allowed []T) string {
-	words := make([]string, len(allowed))
-	for i, a := range allowed {
-		words[i] = string(a)
-	}
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	return strings.Join(words[:len(words)-1], ", ") + " or " + words[len(words)-1]
-}
-
-// rnicList is the repeatable --exclude-rnic flag; a value may also list
-// several devices separated by commas.
-type rnicList []string
-
-func (l *rnicList) String() string {
-	if l == nil {
-		return ""
-	}
-	return strings.Join(*l, ",")
-}
-
-func (l *rnicList) Set(v string) error {
-	for _, e := range strings.Split(v, ",") {
-		e = strings.TrimSpace(e)
-		if e == "" {
-			return fmt.Errorf("empty RNIC name in %q", v)
-		}
-		*l = append(*l, e)
-	}
-	return nil
-}
-
-type baselineSpecs []string
-
-func (s *baselineSpecs) String() string {
-	return strings.Join(*s, "; ")
-}
-
-func (s *baselineSpecs) Set(v string) error {
-	if _, err := baseline.ParseSpecs(v); err != nil {
-		return err
-	}
-	*s = append(*s, v)
-	return nil
 }
 
 // ReportFormat is the --report-format flag value; the flag itself is an

@@ -38,14 +38,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
       - uses: mlugg/setup-zig@v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       # go build ./... links internal/zigprobe and the commands against the
       # Zig probe library and libibverbs, so autobuild cannot build them.
@@ -54,7 +54,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libibverbs-dev
 
-      - uses: github/codeql-action/init@v4.39.3
+      - uses: github/codeql-action/init@v4.39.4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -64,6 +64,6 @@ jobs:
           make zig
           go build ./...
 
-      - uses: github/codeql-action/analyze@v4.39.3
+      - uses: github/codeql-action/analyze@v4.39.4
         with:
           category: /language:${{ matrix.language }}

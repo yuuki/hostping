@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -74,6 +75,9 @@ type Telemetry struct {
 	pollErrors  metric.Int64Counter
 	lastPoll    metric.Float64Gauge
 	monIdle     metric.Int64Gauge
+
+	pcieErrors metric.Int64Counter
+	pcieBudget metric.Float64Gauge
 }
 
 // serviceName is the OpenTelemetry service.name of both binaries. The
@@ -379,6 +383,7 @@ func (t *Telemetry) initInstruments() error {
 		// each setup verb once, so a histogram would bucket runs rather than
 		// calls.
 		{&t.verbDur, "hostping.verb.duration", "us", "Execution time of a loopback probe's setup verbs (ToN'24 §VI-C)"},
+		{&t.pcieBudget, "hostping.pcie.link.error_budget", "", "Correctable link errors per minute one end of a PCIe link may count at --pcie-ber, for the speed and width the link trained to"},
 		// Positive is worse for every signal, so one threshold and one
 		// colour scale serve bandwidth and latency alike.
 		{&t.driftChg, "hostping.path.drift.change_ratio", "", "How far the path's recent idle days read on the worse side of its own reference, as a fraction of the reference, per signal (bandwidth, latency_p50, latency_p99); negative when better; with --drift-tracking"},
@@ -419,6 +424,12 @@ func (t *Telemetry) initInstruments() error {
 	counters := []instrument[metric.Int64Counter]{
 		{&t.diag, "hostping.diagnosis.count", "", "Root-cause diagnoses emitted"},
 		{&t.runs, "hostping.engine.run.count", "", ""},
+		// A counter, not a delta gauge: the passive reading samples every
+		// --pcie-interval, a scrape may fall between two samples, and rate()
+		// over a counter loses none of them. It only ever adds differences
+		// between two samples, so the totals the kernel had counted before
+		// the daemon started are not in it.
+		{&t.pcieErrors, "hostping.pcie.link.errors", "", "AER link errors the functions at the two ends of a PCIe link counted since the daemon started, read without a probe (--pcie-interval)"},
 	}
 	if err := newInstruments(floatGauges, t.meter.Float64Gauge); err != nil {
 		return err
@@ -594,6 +605,16 @@ func (t *Telemetry) constGauge(name, desc string, sets []attribute.Set) error {
 	return err
 }
 
+// infoGauge registers name as a constGauge with one series per item, whose
+// attributes attrs gives.
+func infoGauge[T any](t *Telemetry, name, desc string, items []T, attrs func(T) attribute.Set) error {
+	sets := make([]attribute.Set, len(items))
+	for i, item := range items {
+		sets[i] = attrs(item)
+	}
+	return t.constGauge(name, desc, sets)
+}
+
 // unknownAttr is the value of an identity attribute discovery could not
 // fill, as topology discovery spells an unknown fabric.
 const unknownAttr = "unknown"
@@ -656,18 +677,10 @@ func endpointInfoAttrs(e model.Endpoint) attribute.Set {
 // so they are on /metrics from the first scrape. RNICs dropped by
 // --exclude-rnic are not in rnics and get no series.
 func (t *Telemetry) registerTopologyInfo(rnics []model.RNIC, endpoints []model.Endpoint) error {
-	rnicSets := make([]attribute.Set, len(rnics))
-	for i, n := range rnics {
-		rnicSets[i] = rnicInfoAttrs(n)
-	}
-	epSets := make([]attribute.Set, len(endpoints))
-	for i, e := range endpoints {
-		epSets[i] = endpointInfoAttrs(e)
-	}
-	if err := t.constGauge("hostping.rnic.info", "Always 1; the attributes identify the RNIC (IB device, PCI BDF, netdev, link layer, fabric, NUMA placement)", rnicSets); err != nil {
+	if err := infoGauge(t, "hostping.rnic.info", "Always 1; the attributes identify the RNIC (IB device, PCI BDF, netdev, link layer, fabric, NUMA placement)", rnics, rnicInfoAttrs); err != nil {
 		return err
 	}
-	return t.constGauge("hostping.endpoint.info", "Always 1; the attributes identify the loopback endpoint (kind, index, PCI BDF, root port, NUMA placement)", epSets)
+	return infoGauge(t, "hostping.endpoint.info", "Always 1; the attributes identify the loopback endpoint (kind, index, PCI BDF, root port, NUMA placement)", endpoints, endpointInfoAttrs)
 }
 
 // diagramNodeAttrs is the attribute set of one hostping.topology.node.info
@@ -715,18 +728,10 @@ func diagramEdgeAttrs(e model.TopologyEdge) attribute.Set {
 // topology diagram, for a dashboard's node graph. They are observed on every
 // collection, like the other info series.
 func (t *Telemetry) registerDiagramInfo(nodes []model.TopologyNode, edges []model.TopologyEdge) error {
-	nodeSets := make([]attribute.Set, len(nodes))
-	for i, n := range nodes {
-		nodeSets[i] = diagramNodeAttrs(n)
-	}
-	edgeSets := make([]attribute.Set, len(edges))
-	for i, e := range edges {
-		edgeSets[i] = diagramEdgeAttrs(e)
-	}
-	if err := t.constGauge("hostping.topology.node.info", "Always 1; one series per node of the host topology diagram (CPU package, NUMA node, memory, root port, PCIe switch, RNIC, GPU)", nodeSets); err != nil {
+	if err := infoGauge(t, "hostping.topology.node.info", "Always 1; one series per node of the host topology diagram (CPU package, NUMA node, memory, root port, PCIe switch, RNIC, GPU)", nodes, diagramNodeAttrs); err != nil {
 		return err
 	}
-	return t.constGauge("hostping.topology.edge.info", "Always 1; one series per edge of the host topology diagram, source upstream of target; link names the link of hostping.link.status_code", edgeSets)
+	return infoGauge(t, "hostping.topology.edge.info", "Always 1; one series per edge of the host topology diagram, source upstream of target; link names the link of hostping.link.status_code", edges, diagramEdgeAttrs)
 }
 
 // RecordReport writes one report to the instruments. It holds no lock: every
@@ -765,6 +770,12 @@ func (t *Telemetry) RecordReport(ctx context.Context, rep model.Report) {
 		t.latRuns.Record(ctx, int64(p.LatencyStreak), attrs)
 	}
 	for _, l := range rep.Links {
+		// A pcie_link run sweeps a few RNICs only. The links it did not test
+		// keep what the last run that did left, instead of all turning
+		// uncertain until the next full run.
+		if rep.Trigger == model.TriggerPCIeLink && !l.Tested {
+			continue
+		}
 		attrs := metric.WithAttributes(attribute.String("link", l.ID))
 		t.linkAbn.Record(ctx, int64(l.AbnormalCount), attrs)
 		// An unread bus writes no sample rather than a 0 that would read as
@@ -774,13 +785,16 @@ func (t *Telemetry) RecordReport(ctx context.Context, rep model.Report) {
 		}
 		t.linkStat.Record(ctx, linkStatusCode(l.Status), attrs)
 	}
-	for _, k := range endpointKinds {
-		t.skipped.Record(ctx, int64(rep.SkippedEndpointCount(k)), metric.WithAttributes(attribute.String("kind", string(k))))
+	// Likewise the skipped endpoints: the count of a run of a few RNICs is
+	// not the host's, and writing it would reset an alert that waits for the
+	// host's count to hold.
+	if rep.Trigger != model.TriggerPCIeLink {
+		for _, k := range endpointKinds {
+			t.skipped.Record(ctx, int64(rep.SkippedEndpointCount(k)), metric.WithAttributes(attribute.String("kind", string(k))))
+		}
 	}
 	t.recordMutual(ctx, rep.Mutual)
-	for _, c := range rep.Causes {
-		t.diag.Add(ctx, 1, metric.WithAttributes(attribute.String("code", c.Code), attribute.String("confidence", string(c.Confidence))))
-	}
+	t.recordCauses(ctx, rep.Causes)
 }
 
 // RecordDrift writes every tracked path's state against its own idle history
@@ -882,6 +896,62 @@ func (t *Telemetry) RecordRates(ctx context.Context, rates []model.RNICRates) {
 		if r.DropKnown {
 			t.drops.Record(ctx, int64(r.DropDelta), attrs) //nolint:gosec // G115: one poll's drop delta never reaches 2^63
 		}
+	}
+}
+
+// Values of hostping.pcie.link.errors' severity attribute.
+const (
+	// PCIeCorrectable: the correctable link errors (Receiver Error, Bad TLP,
+	// Bad DLLP, REPLAY_NUM Rollover, Replay Timer Timeout).
+	PCIeCorrectable = "correctable"
+	// PCIeUncorrectable: the uncorrectable link errors (Data Link Protocol
+	// Error, Surprise Down).
+	PCIeUncorrectable = "uncorrectable"
+)
+
+// RecordPCIe writes one passive sample of the PCIe links to
+// hostping.pcie.link.errors and hostping.pcie.link.error_budget. Only a link
+// whose counters were differenced on the sample is written, zero included, so
+// a link that cannot be read, or is being re-baselined, has no series (or
+// keeps its last value) instead of a healthy 0. The budget is written only
+// when the negotiated link gave one.
+func (t *Telemetry) RecordPCIe(ctx context.Context, p *model.PCIePassive) {
+	if t == nil || p == nil || !p.Sampled {
+		return
+	}
+	for _, e := range p.Errors {
+		link := attribute.String("link", orUnknown(e.Link))
+		t.pcieErrors.Add(ctx, countValue(e.Correctable), metric.WithAttributes(link, attribute.String("severity", PCIeCorrectable)))
+		t.pcieErrors.Add(ctx, countValue(e.Uncorrectable), metric.WithAttributes(link, attribute.String("severity", PCIeUncorrectable)))
+		if e.BudgetPerMinute > 0 {
+			t.pcieBudget.Record(ctx, e.BudgetPerMinute, metric.WithAttributes(link))
+		}
+	}
+}
+
+// countValue is a counter delta as the int64 an OpenTelemetry counter takes,
+// saturated instead of wrapped to a negative value.
+func countValue(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
+}
+
+// RecordPassive counts the causes of a passive report (model.TriggerPassive)
+// in hostping.diagnosis.count. No engine run is behind such a report, so
+// nothing else is written: the run counters, the path and link gauges and
+// hostping.host.idle keep what the last run left.
+func (t *Telemetry) RecordPassive(ctx context.Context, rep model.Report) {
+	if t == nil {
+		return
+	}
+	t.recordCauses(ctx, rep.Causes)
+}
+
+func (t *Telemetry) recordCauses(ctx context.Context, causes []model.RootCause) {
+	for _, c := range causes {
+		t.diag.Add(ctx, 1, metric.WithAttributes(attribute.String("code", c.Code), attribute.String("confidence", string(c.Confidence))))
 	}
 }
 

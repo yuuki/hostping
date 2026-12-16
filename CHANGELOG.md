@@ -59,9 +59,88 @@ becomes the notes of its GitHub Release (see
   under each RNIC's and GPU's PCI function and, for a GPU without one, from
   `nvidia-smi` (one more bounded run per idle run, only with
   `--drift-tracking`).
+- Passive PCIe link monitoring, opt-in with `--pcie-interval D` (daemon only,
+  off by default). Without sending a probe, the hardware monitor reads the
+  negotiated link of every RNIC and GPU and the kernel's AER link-error
+  counters (`aer_dev_correctable`, `aer_dev_nonfatal`, `aer_dev_fatal`) at
+  both ends of the PCIe links the probes cross, every `D`:
+  - A link that trained below its capability is reported between engine runs,
+    by the existing `rnic_pcie_failure` / `gpu_pcie_failure` down-train rules
+    and at their `medium` for config space alone, once it read the same on two
+    samples. A host that stays loaded without PFC pauses or drops no longer
+    has to go idle first.
+  - New cause `pcie_link_errors`: across its last 30 one-minute windows an
+    end of a link counted more correctable link errors (the largest of its
+    rows Receiver Error, Bad TLP, Bad DLLP, REPLAY_NUM Rollover, Replay Timer
+    Timeout) than a bit error ratio of `--pcie-ber` (default `1e-12`) allows
+    at the link's negotiated speed and width, by more than three standard
+    deviations of that allowance, in three windows in a row or at three
+    separate times, and still so with the two largest bursts left out; or an
+    end counted a Data Link Protocol Error or a Surprise Down. The budget is
+    no sharp threshold: in a Gen4 x16 simulation (budget 15.36
+    a minute) the monitor reported no findings at or below budget, a third of
+    the time at 17 a minute and nearly always from 18. One burst of errors,
+    or two, is a logged hint, not a cause. A link faster than 32 GT/s is
+    judged for uncorrectable errors only. The cause stands while the windows
+    hold more errors than the budget allows them. It is always `medium`,
+    changes no path or link status and no other cause, and the packaged
+    alerting rules ticket it without paging. A bottleneck the probes measure
+    at the same link is reported next to it under its own code.
+  - Each PCI function has its own rate history. A gap or reset preserves
+    confirmed uncorrectable errors. When no end has a complete window,
+    `pcie_links` omits `errors_per_minute`. Each new window with uncorrectable
+    errors triggers a report, even during the preceding event's repeat
+    interval. Denying an idle probe still allows passive reports.
+  - These causes are written between runs as a report with `"trigger"` and
+    `"mode"` `"passive"`, empty `paths` and `links`, at once and then once per
+    `--idle-interval` while they stand, also while the monitor's polls fail
+    (an RNIC that left the bus). An uncorrectable link error is a cause of
+    its own, reported at once also on a link whose error rate already
+    stands, and named by two reports even when its finding has ended before
+    the second, so one error opens a ticket under the packaged rules at the
+    default `--idle-interval`. A passive report counts in
+    `hostping_diagnosis_count_total` and in no run or liveness series; one
+    that cannot be written adds to
+    `hostping_engine_run_failed_total{stage="report"}`.
+  - New report field `pcie_links` (omitted when empty): the standing findings
+    with the counters behind them. New metrics
+    `hostping_pcie_link_errors_total{link,severity}` and
+    `hostping_pcie_link_error_budget{link}`.
+  - A counter is evidence only as a difference between two samples. The first
+    sample, a counter that went down (the device was enumerated again) and a
+    function that stopped reading are baselines or unknown, never zero, and
+    the totals counted before the daemon started are never read.
+- `--pcie-probe-interval D` (opt-in, needs `--pcie-interval`): on a host that
+  is not idle, a PCIe link with a passive finding starts a busy-mode run with
+  trigger `pcie_link` that sweeps only the RNICs whose probes cross that link
+  (plus up to two unloaded RNICs as references for the bandwidth recheck), at
+  most once per link and `D` and never inside `--busy-cooldown`. Such a run
+  rewrites `hostping_link_status_code` and `hostping_link_abnormal_count` only
+  for the links it tested, and leaves `hostping_endpoint_skipped` at the last
+  full run's count.
+- `--sim` fault `aer:<link>` (`aer:pcie.gpu3`, or `aer:pcie.gpu3=12` for a
+  rate per minute): the AER counters of an RNIC or GPU link count link errors,
+  for the daemon with `--pcie-interval`.
+
+Not validated on hardware: the passive reading was developed against the
+kernel's documented sysfs format and fixtures of it. AMD uncore and IOMMU
+counters, which the same proposal asked for, are not read;
+[docs/design.md](docs/design.md#what-is-not-read) says why.
 
 ### Changed
 
+- The binaries are built with Go 1.27.5, the 2026-12-08 security release,
+  which fixes `encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`
+  and `net/http`, and with Zig 0.17.1. Source builds need Go 1.27.5 and
+  Zig 0.17.1 (see `mise.toml`).
+- Update Go module dependencies: OpenTelemetry Go v1.48.0 (Prometheus
+  exporter v0.70.0), `google.golang.org/grpc` v1.86.0, `golang.org/x/crypto`
+  v0.61.0 and `golang.org/x/sys` v0.51.0. The development tools pinned in the
+  `Makefile` move to golangci-lint v2.16.0, govulncheck v1.11.0, zizmor
+  1.33.1 and gh-actions-lock v0.5.1.
+- The README now starts with a simulated diagnosis. Installation and live
+  checks are in the [operations guide](docs/operations.md), and the
+  [design guide](docs/design.md) lists known limitations.
 - `hostping.status_code.info` has 37 series instead of 28 on every host: the
   codes of the two new drift gauges are named there with and without
   `--drift-tracking`. The Fig.2 `--sim` host scrapes 620 `hostping_*` series

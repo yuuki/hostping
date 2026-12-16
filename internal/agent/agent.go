@@ -19,7 +19,6 @@ import (
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/monitor"
 	"github.com/yuuki/hostping/internal/mutual"
-	"github.com/yuuki/hostping/internal/pci"
 	"github.com/yuuki/hostping/internal/sim"
 	"github.com/yuuki/hostping/internal/state"
 	"github.com/yuuki/hostping/internal/telemetry"
@@ -86,7 +85,6 @@ func probeTimeoutMS(d time.Duration) uint32 {
 
 func NewProber(cfg config.Config, g topology.Graph) (engine.Prober, *sim.World, error) {
 	p := zigprobe.Prober{
-		Graph:           g,
 		Iters:           cfg.Iters,
 		MutualIters:     cfg.MutualIters,
 		MemWarmup:       cfg.MemWarmup,
@@ -100,8 +98,7 @@ func NewProber(cfg config.Config, g topology.Graph) (engine.Prober, *sim.World, 
 		if err := w.ApplyFault(cfg.SimFault); err != nil {
 			return nil, nil, err
 		}
-		p.Sim = w
-		return p, w, nil
+		return zigprobe.SimProber{Prober: p, World: w, Graph: g}, w, nil
 	}
 	return p, nil, nil
 }
@@ -109,12 +106,13 @@ func NewProber(cfg config.Config, g topology.Graph) (engine.Prober, *sim.World, 
 // rig is what an engine run needs, built the same way for the daemon, a
 // one-shot diagnose and calibrate.
 type rig struct {
-	g       topology.Graph
-	eng     *engine.Engine
-	world   *sim.World
-	sampler monitor.Sampler
-	mon     *monitor.Monitor
-	close   func()
+	g   topology.Graph
+	eng *engine.Engine
+	// host is where the run's inputs other than the probes come from: the
+	// machine, or the --sim world.
+	host  host
+	mon   *monitor.Monitor
+	close func()
 	// logf receives the operator log lines (logging.Infof in the binaries).
 	logf func(format string, args ...any)
 }
@@ -124,6 +122,9 @@ func newRig(cfg config.Config, logf func(string, ...any)) (*rig, error) {
 		return nil, err
 	}
 	if err := cfg.ValidateIdleGate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidatePCIe(); err != nil {
 		return nil, err
 	}
 	if err := cfg.ValidateDrift(); err != nil {
@@ -163,17 +164,24 @@ func newRig(cfg config.Config, logf func(string, ...any)) (*rig, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt := &rig{g: g, eng: engine.New(cfg, g, prober), world: world, close: func() {}, logf: logf}
+	rt := &rig{g: g, eng: engine.New(cfg, g, prober), close: func() {}, logf: logf}
 	// A one-shot run keeps no streaks, so its latency verdicts cannot persist
 	// across runs; the paired recheck stands in (analyzer.Input.OneShot).
 	rt.eng.OneShot = cfg.Once
 	if world != nil {
-		rt.sampler = monitor.StaticSampler{Util: world.Util(), GPU: idleGPUs(g, world.ComputeModes())}
+		s := monitor.StaticSampler{Util: world.Util(), GPU: idleGPUs(g, world.ComputeModes())}
+		if cfg.PCIeInterval > 0 && !cfg.Once {
+			s.PCIe = simPCIeLinks(world, g, time.Now)
+		}
+		rt.mon = monitor.New(cfg, g, s)
+		rt.host = simHost{world: world}
 	} else {
 		s, closeUncore := liveSampler(g, cfg)
-		rt.sampler, rt.close = s, closeUncore
+		s.PCIe = livePCIeLinks(g, cfg, logf)
+		rt.close = closeUncore
+		rt.mon = monitor.New(cfg, g, s)
+		rt.host = liveHost{g: g, sampler: s, mon: rt.mon, cfg: cfg}
 	}
-	rt.mon = monitor.New(cfg, g, rt.sampler)
 	return rt, nil
 }
 
@@ -217,18 +225,21 @@ func Run(cfg config.Config) error {
 	defer stop()
 
 	if cfg.Once {
-		return runOnce(ctx, rt, tel, cfg, rp)
+		return runOnce(ctx, rt, tel, rp)
 	}
 
 	logging.Infof("hostping agent version=%s commit=%s topology=%s rnics=%d endpoints=%d sim=%v metrics=%s", build.Version, build.Commit, g.Name, len(g.RNICs), len(g.Endpoints), cfg.Sim, cfg.PrometheusAddr)
-	loop, loopDone := startMutualLoop(ctx, cfg, g, rt.world, logging.Infof)
+	loop, loopDone := startMutualLoop(ctx, cfg, g, rt.host, logging.Infof)
 	if loop != nil {
 		defer func() { <-loopDone }() // runs after stop(): the loop sees ctx end and closes its endpoints
 		rt.eng.Mutual = loop
 		rt.mon.MutualAlarm = loop.Alarm
 	}
 	ps.restore(rt.eng, rt.mon)
-	d := &daemon{rig: rt, loop: loop, tel: tel, live: live, rp: rp, ps: ps, drift: dt, gate: newSchedGate(cfg, logging.Infof)}
+	d := &daemon{rig: rt, loop: loop, tel: tel, live: live, rp: rp, ps: ps, drift: dt, gate: newSchedGate(cfg, logging.Infof), passive: newPassiveWatch(cfg, g, logging.Infof), now: rt.mon.Now}
+	if d.passive != nil {
+		rt.mon.PCIeNeed = d.passive.need
+	}
 	defer ps.shutdown(rt.eng, &d.pending)
 	defer dt.shutdown()
 	t := time.NewTicker(cfg.MetricInterval)
@@ -258,7 +269,24 @@ type daemon struct {
 	pending idleHold
 	// gate is --idle-gate-command; nil allows every idle run.
 	gate *schedGate
+	// passive is the reports of the passive PCIe reading (--pcie-interval);
+	// nil without it.
+	passive *passiveWatch
+	// now is the loop's clock, the monitor's (monitor.Monitor.Now): the
+	// end of a run the monitor's cooldowns count from and the pace of the
+	// passive reports are read on the clock the polls are.
+	now func() time.Time
+	// heldAt is when the idle-mode report in pending was held.
+	heldAt time.Time
 }
+
+// passiveHoldLimit is how long a held idle-mode report puts a passive report
+// off while the polls fail. A poll that succeeds settles the held report
+// within a poll or two, and that report names the passive causes its run was
+// handed; a passive report written meanwhile would say them twice. Polls
+// that fail settle nothing, so after this long the passive report is written
+// all the same.
+const passiveHoldLimit = time.Minute
 
 // tick is one --metric-interval of the loop: a monitor poll, the held
 // idle-mode report it settles, and the engine run it starts, if any. It
@@ -271,17 +299,29 @@ func (d *daemon) tick(ctx context.Context) bool {
 			return false
 		}
 		d.live.Polled()
-		d.tel.RecordPoll(ctx, time.Now(), err)
+		d.tel.RecordPoll(ctx, d.now(), err)
 		d.logf("monitor: %v", err)
+		// The passive PCIe reading does not stand on what failed, and may be
+		// what explains it: an RNIC whose link went down leaves the bus, and
+		// every poll fails on its counters from then on. A held idle-mode
+		// report puts the passive one off here too, but not for long: only
+		// a poll that succeeds settles it, and nothing says when one will.
+		d.tel.RecordPCIe(ctx, dec.PCIe)
+		d.passive.observe(dec.PCIe)
+		if !d.pending.held || d.now().Sub(d.heldAt) >= passiveHoldLimit {
+			d.reportPassive(ctx, dec)
+		}
 		return true
 	}
 	d.live.Polled()
-	d.tel.RecordPoll(ctx, time.Now(), nil)
+	d.tel.RecordPoll(ctx, d.now(), nil)
 	if dec.Ready {
 		d.tel.RecordMonitorIdle(ctx, dec.IdleKnown && dec.HostIdle)
 		d.tel.RecordCPULoad(ctx, dec.CPULoad)
 	}
 	d.tel.RecordRates(ctx, dec.Rates)
+	d.tel.RecordPCIe(ctx, dec.PCIe)
+	d.passive.observe(dec.PCIe)
 	if d.loop != nil {
 		if ms, ready := d.loop.Snapshot(); ready {
 			d.tel.RecordMutual(ctx, ms)
@@ -304,6 +344,13 @@ func (d *daemon) tick(ctx context.Context) bool {
 		d.logf("hostping: discarded idle-mode run (trigger=%s paths=%d): the host became busy during it, so its idle verdicts are unreliable: %s", rep.Trigger, len(rep.Paths), why)
 	}
 	if !dec.Run {
+		// No run starts on this poll to carry them: report what the passive
+		// reading proves on its own, when that is due. Not while an
+		// idle-mode report is held: once confirmed it names the same causes,
+		// and a passive report a poll ahead of it would say them twice.
+		if !d.pending.held {
+			d.reportPassive(ctx, dec)
+		}
 		return true
 	}
 	if dec.Trigger == model.TriggerIdle {
@@ -317,6 +364,8 @@ func (d *daemon) tick(ctx context.Context) bool {
 			}
 			d.mon.SkipRun()
 			d.tel.RecordIdleGateSkipped(ctx, reason)
+			// The gate blocked the probes, so no run will carry the findings.
+			d.reportPassive(ctx, dec)
 			return true
 		}
 	}
@@ -326,16 +375,19 @@ func (d *daemon) tick(ctx context.Context) bool {
 		Trigger:   dec.Trigger,
 		Mode:      dec.Mode,
 		BusyRNICs: dec.BusyRNICs,
-		Util:      utilFrom(ctx, d.world, d.sampler, dec.Util),
-		PCIe:      pcieFrom(d.world, d.g),
-		Hints:     hintsFrom(d.world),
+		Util:      d.host.util(ctx, dec.Util),
+		PCIe:      d.host.pcie(),
+		Hints:     d.host.hints(),
 		HostIdle:  dec.HostIdle,
 		DropDelta: dec.DropDelta,
 		// Read on the poll that started the run, like the idle verdict.
 		GPUComputeMode: dec.GPUComputeMode,
 		CPULoad:        dec.CPULoad,
+		// A pcie_link run sweeps only the RNICs under the affected links.
+		OnlyRNICs: dec.ProbeRNICs,
+		PCIeLinks: d.passive.findings(),
 	})
-	end := time.Now()
+	end := d.now()
 	d.live.RunEnded()
 	// The engine ran synchronously; its probe traffic must not be read back
 	// as host load on the next poll.
@@ -357,6 +409,7 @@ func (d *daemon) tick(ctx context.Context) bool {
 		// still idle.
 		d.drift.runEnded(ctx, rep)
 		d.pending.hold(rep, before)
+		d.heldAt = end
 		return true
 	}
 	d.ps.otherRun(d.eng, before, rep)
@@ -367,12 +420,33 @@ func (d *daemon) tick(ctx context.Context) bool {
 // report exports and writes a confirmed report. The run counts as a success
 // only once the report reached every output.
 func (d *daemon) report(ctx context.Context, rep model.Report) {
+	d.passive.includePrevious(rep)
 	d.tel.RecordReport(ctx, rep)
 	if err := d.rp.emit(rep); err != nil {
 		d.tel.RecordRunFailed(ctx, telemetry.FailedReport)
 		return
 	}
+	d.passive.emitted(d.now(), rep)
 	d.tel.RecordSuccess(ctx, runEnd(rep))
+}
+
+// reportPassive writes the passive report that is due on this poll, if any:
+// the causes the passive PCIe reading proves without a probe. It is no
+// engine run, so only its diagnoses are counted. A report that could not be
+// written counts as a failed report and is not retried: the next one follows
+// the usual pace.
+func (d *daemon) reportPassive(ctx context.Context, dec monitor.Decision) {
+	now := d.now()
+	rep, ok := d.passive.due(now, dec.Ready && dec.IdleKnown && dec.HostIdle)
+	if !ok {
+		return
+	}
+	d.passive.includePrevious(rep)
+	d.tel.RecordPassive(ctx, rep)
+	if err := d.rp.emit(rep); err != nil {
+		d.tel.RecordRunFailed(ctx, telemetry.FailedReport)
+	}
+	d.passive.emitted(now, rep)
 }
 
 // mutualMinProbes is the fewest probes a pair needs in the window before its
@@ -388,7 +462,7 @@ const mutualMinProbes = 10
 // the schedule is off, there is nothing to pair, or no endpoint opens. The
 // returned channel is closed once the loop has stopped and closed its
 // endpoints.
-func startMutualLoop(ctx context.Context, cfg config.Config, g topology.Graph, world *sim.World, logf func(string, ...any)) (*mutual.Loop, <-chan struct{}) {
+func startMutualLoop(ctx context.Context, cfg config.Config, g topology.Graph, h host, logf func(string, ...any)) (*mutual.Loop, <-chan struct{}) {
 	if cfg.MutualInterval <= 0 {
 		return nil, nil
 	}
@@ -398,28 +472,16 @@ func startMutualLoop(ctx context.Context, cfg config.Config, g topology.Graph, w
 		return nil, nil
 	}
 	rnics := pairedRNICs(g, pairs)
-	var tr mutual.Transport
-	if world != nil {
-		tr = &mutual.SimTransport{World: world, RNICs: rnics}
-	} else {
-		ud, errs, err := zigprobe.OpenUD(rnics, cfg.MutualMsgBytes)
-		if err != nil {
-			logf("hostping: mutual probe schedule unavailable, probing pairs per engine run instead: %v", err)
-			return nil, nil
-		}
-		for i, e := range errs {
-			if e != nil {
-				logf("hostping: mutual probe endpoint %s unavailable (retried every 30s): %v", rnics[i].ID, e)
-			}
-		}
-		tr = ud
+	tr, lossIsDrop := h.mutualTransport(rnics, logf)
+	if tr == nil {
+		return nil, nil
 	}
 	l := mutual.New(mutual.Config{
 		Interval:   cfg.MutualInterval,
 		Timeout:    cfg.MutualTimeout,
 		Window:     cfg.MutualWindow,
 		Spin:       mutual.DefaultSpin,
-		LossIsDrop: world != nil,
+		LossIsDrop: lossIsDrop,
 		TimeoutTh:  cfg.TimeoutTh,
 		MinProbes:  mutualMinProbes,
 	}, rnics, pairs, tr, mutual.WithLogf(logf))
@@ -459,35 +521,11 @@ func startTelemetry(cfg config.Config, opts ...telemetry.Option) (*telemetry.Tel
 	return telemetry.Start(context.Background(), cfg, BuildInfo(), opts...)
 }
 
-func runOnce(ctx context.Context, rt *rig, tel *telemetry.Telemetry, cfg config.Config, rp *reporter) error {
-	world := rt.world
-	req := engine.RunRequest{
-		Trigger:  model.TriggerManual,
-		PCIe:     pcieFrom(world, rt.eng.Graph),
-		Hints:    hintsFrom(world),
-		HostIdle: true,
-		Mode:     model.ModeIdle,
+func runOnce(ctx context.Context, rt *rig, tel *telemetry.Telemetry, rp *reporter) error {
+	req, err := rt.host.onceRequest(ctx)
+	if err != nil {
+		return err
 	}
-	if world != nil {
-		req.GPUComputeMode = world.ComputeModes()
-		req.BusyRNICs = world.Busy
-		if len(req.BusyRNICs) > 0 {
-			req.Mode = model.ModeBusy
-			req.HostIdle = false
-		}
-	} else {
-		// liveRequest is a complete request (requestFromDecision fills every
-		// field, Trigger included); only the --sim inputs are added here.
-		live, err := liveRequest(ctx, rt.mon, cfg)
-		if err != nil {
-			return err
-		}
-		live.PCIe, live.Hints = req.PCIe, req.Hints
-		req = live
-	}
-	// Sampled after the warmup polls and before the probes start, so the
-	// utilization is the host's load, not hostping's own traffic.
-	req.Util = utilFrom(ctx, world, rt.sampler, req.Util)
 	rep, err := rt.eng.Run(ctx, req)
 	if ctx.Err() == nil {
 		tel.RecordRunEnd(ctx, time.Now())
@@ -498,11 +536,11 @@ func runOnce(ctx context.Context, rt *rig, tel *telemetry.Telemetry, cfg config.
 		}
 		return err
 	}
-	if world == nil && needsIdleConfirm(req.Mode) {
+	if needsIdleConfirm(req.Mode) {
 		// Same race as the daemon's idle run: a workload that comes back
 		// mid-run is judged against idle baselines. The operator asked for
 		// this report, so it is still printed, but flagged and failed.
-		ok, why, err := confirmIdleAfterRun(ctx, rt.mon, cfg, req.CPULoad)
+		ok, why, err := rt.host.confirmIdle(ctx, req.CPULoad)
 		if err != nil {
 			_ = rp.emit(rep)
 			return fmt.Errorf("could not confirm the host stayed idle during the idle-mode run: %w", err)
@@ -637,88 +675,6 @@ func idleGPUs(g topology.Graph, modes map[string]string) []model.GPUStatus {
 		}
 	}
 	return out
-}
-
-// utilFrom assembles Input.Util, keyed by topology link ID, for the run about
-// to start: the RNIC PCIe utilization the monitor derived from the counter
-// delta that triggered it (rnic), overlaid with whatever the sampler reads
-// now, before any probe is sent (GPU PCIe on a live host). A link neither
-// source reads is left out, which the analyzer treats as unknown.
-func utilFrom(ctx context.Context, w *sim.World, s monitor.Sampler, rnic map[string]float64) map[string]float64 {
-	if w != nil {
-		return w.Util()
-	}
-	out := map[string]float64{}
-	for id, u := range rnic {
-		out[id] = u
-	}
-	if s != nil {
-		for id, u := range s.Bus(ctx) {
-			out[id] = u
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func pcieFrom(w *sim.World, g topology.Graph) map[string]model.PCIeConfig {
-	if w != nil {
-		return w.PCIeConfigs()
-	}
-	out := map[string]model.PCIeConfig{}
-	put := func(key, bdf string) {
-		if key == "" || bdf == "" {
-			return
-		}
-		if _, ok := out[key]; ok {
-			return
-		}
-		c, err := pci.ReadLink("/sys", bdf)
-		if err != nil {
-			return
-		}
-		out[key] = c
-	}
-	for _, n := range g.RNICs {
-		put(n.ID, n.PCIeBDF)
-	}
-	for _, e := range g.Endpoints {
-		if e.Kind == model.EndpointGPU {
-			put(e.ID, e.PCIeBDF)
-		}
-	}
-	for _, l := range g.Links {
-		if l.Kind != model.LinkKindRootPort && l.Kind != model.LinkKindPCIeSwitch {
-			continue
-		}
-		put(l.ID, bdfFromTopoID(l.ID))
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func bdfFromTopoID(id string) string {
-	for _, p := range []string{"rp.", "sw."} {
-		if len(id) > len(p) && id[:len(p)] == p {
-			rest := id[len(p):]
-			if pci.IsBDF(rest) {
-				return rest
-			}
-		}
-	}
-	return ""
-}
-
-// hintsFrom is the simulated monitor's RNIC hints; a live run has none.
-func hintsFrom(w *sim.World) map[string]string {
-	if w == nil {
-		return nil
-	}
-	return w.Hints()
 }
 
 func PrintTopology(cfg config.Config) error {

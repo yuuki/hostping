@@ -88,11 +88,12 @@ func startDriftDaemonWith(t *testing.T, cfg config.Config, build string, at time
 		t.Fatal(err)
 	}
 	td.daemon = &daemon{
-		rig:   &rig{g: g, eng: eng, sampler: s, mon: mon, logf: nolog},
+		rig:   &rig{g: g, eng: eng, host: simHost{world: w}, mon: mon, logf: nolog},
 		tel:   tel,
 		live:  telemetry.NewLiveness(cfg.MetricInterval, func() time.Time { return td.clk }),
 		rp:    &reporter{format: config.ReportFormatJSON, stdout: dd.out, now: time.Now, logf: nolog},
 		drift: dt,
+		now:   mon.Now,
 	}
 	return dd
 }
