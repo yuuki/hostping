@@ -684,7 +684,7 @@ func TestLiveRNICWideCapWithoutPCIeEvidenceIsMedium(t *testing.T) {
 					t.Fatal(err)
 				}
 				e := engine.New(config.Defaults(), g, sim.Prober{World: w})
-				// No Hints: what a live run passes, since hintsFrom has no
+				// No Hints: what a live run passes, since liveHost.hints has no
 				// sim world to read.
 				rep, err := e.Run(context.Background(), engine.RunRequest{
 					Trigger: model.TriggerManual, Mode: model.ModeIdle, PCIe: pcie.cfg(w),

@@ -120,7 +120,7 @@ func newLinkDaemon(t *testing.T, cfg config.Config, loaded bool) *linkDaemon {
 	}
 	pd.out = bytes.Buffer{}
 	pd.daemon = &daemon{
-		rig:     &rig{g: g, eng: eng, world: w, sampler: s, mon: mon, logf: logf},
+		rig:     &rig{g: g, eng: eng, host: simHost{world: w}, sampler: s, mon: mon, logf: logf},
 		tel:     tel,
 		live:    telemetry.NewLiveness(cfg.MetricInterval, now),
 		rp:      &reporter{format: config.ReportFormatJSON, stdout: &pd.out, now: now, logf: logf},

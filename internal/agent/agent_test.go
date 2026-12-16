@@ -172,7 +172,7 @@ func TestNewProberCarriesMutualMsg(t *testing.T) {
 // absent (unknown), never 0.
 func TestUtilFromMergesSourcesAndLeavesUnknownOut(t *testing.T) {
 	s := monitor.StaticSampler{Util: map[string]float64{"pcie.gpu0": 0.7}}
-	got := utilFrom(context.Background(), nil, s, map[string]float64{"pcie.rnic0": 0.95, "pcie.rnic1": 0})
+	got := liveHost{sampler: s}.util(context.Background(), map[string]float64{"pcie.rnic0": 0.95, "pcie.rnic1": 0})
 	want := map[string]float64{"pcie.rnic0": 0.95, "pcie.rnic1": 0, "pcie.gpu0": 0.7}
 	if len(got) != len(want) {
 		t.Fatalf("util=%v, want %v", got, want)
@@ -182,7 +182,7 @@ func TestUtilFromMergesSourcesAndLeavesUnknownOut(t *testing.T) {
 			t.Fatalf("util[%s]=%v ok=%v, want %v", id, u, ok, v)
 		}
 	}
-	if got := utilFrom(context.Background(), nil, monitor.StaticSampler{}, nil); got != nil {
+	if got := (liveHost{sampler: monitor.StaticSampler{}}).util(context.Background(), nil); got != nil {
 		t.Fatalf("no source must yield no util, got %v", got)
 	}
 }
