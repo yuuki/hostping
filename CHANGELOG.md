@@ -8,6 +8,8 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-16
+
 ### Added
 
 - `--drift-tracking` (daemon, opt-in, needs `--state-dir`): the daemon keeps
