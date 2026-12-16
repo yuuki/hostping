@@ -8,7 +8,7 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
-## [0.2.6] - 2026-12-16
+## [0.2.7] - 2026-12-16
 
 ### Added
 
@@ -131,6 +131,22 @@ counters, which the same proposal asked for, are not read;
 
 ### Changed
 
+- `hostping.status_code.info` has 37 series instead of 28 on every host: the
+  codes of the two new drift gauges are named there with and without
+  `--drift-tracking`. The Fig.2 `--sim` host scrapes 620 `hostping_*` series
+  instead of 611.
+
+### Fixed
+
+- A daemon that was killed while writing a file in `--state-dir` (a crash, a
+  power loss) left a temporary file (`.state.json-*.tmp`) behind, and
+  nothing removed it. The next write now removes the temporary files of the
+  same file that are older than a minute.
+
+## [0.2.6] - 2026-12-12
+
+### Changed
+
 - The binaries are built with Go 1.27.5, the 2026-12-08 security release,
   which fixes `encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`
   and `net/http`, and with Zig 0.17.1. Source builds need Go 1.27.5 and
@@ -143,17 +159,9 @@ counters, which the same proposal asked for, are not read;
 - The README now starts with a simulated diagnosis. Installation and live
   checks are in the [operations guide](docs/operations.md), and the
   [design guide](docs/design.md) lists known limitations.
-- `hostping.status_code.info` has 37 series instead of 28 on every host: the
-  codes of the two new drift gauges are named there with and without
-  `--drift-tracking`. The Fig.2 `--sim` host scrapes 620 `hostping_*` series
-  instead of 611.
 
 ### Fixed
 
-- A daemon that was killed while writing a file in `--state-dir` (a crash, a
-  power loss) left a temporary file (`.state.json-*.tmp`) behind, and
-  nothing removed it. The next write now removes the temporary files of the
-  same file that are older than a minute.
 - The help of `--metrics-verb-durations`, `docs/metrics.md`,
   `docs/operations.md` and an earlier entry of this file named the slow
   memory registration diagnosis `gpu_slow_mr_reg`. Its cause code is
