@@ -17,7 +17,8 @@ import (
 
 // SimProber probes the --sim world through the same C ABI calls as Prober:
 // every request carries the world's values for the path or pair and is
-// answered by Eq.1 in the Zig library, which opens no device for it.
+// answered by Eq.1 in the Zig library, which opens no device for it. World
+// and Graph are required.
 type SimProber struct {
 	// Prober gives the probe sizes, iteration counts and timeouts. It is a
 	// field, not embedded, so that none of its hardware methods is ever

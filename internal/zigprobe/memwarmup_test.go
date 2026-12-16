@@ -2,6 +2,7 @@ package zigprobe
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,5 +96,16 @@ func TestMemWarmupLeavesSimUnchanged(t *testing.T) {
 	}
 	if b.Verbs.MemWarmup != 0 {
 		t.Errorf("simulated mem_warmup = %d, want 0", b.Verbs.MemWarmup)
+	}
+}
+
+// A path the graph does not have is an error before any request is made: the
+// simulated values of a request come from the path.
+func TestSimProberNoPath(t *testing.T) {
+	g := topology.Fig2()
+	p := SimProber{Prober: Prober{TimeoutMS: 200}, World: sim.New(g), Graph: g}
+	_, err := p.Loopback(context.Background(), g.RNICs[0], model.Endpoint{ID: "nowhere"}, 1, 4096)
+	if err == nil || !strings.Contains(err.Error(), "no path") {
+		t.Fatalf("Loopback = %v, want a no-path error", err)
 	}
 }
