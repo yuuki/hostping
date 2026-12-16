@@ -1,9 +1,9 @@
 {
   "repository": "yuuki/hostping/complexity",
   "ref": "refs/heads/main",
-  "commit": "a81ddb356901c94897052c6bf143bc775fc0392f",
+  "commit": "89cc29efcac71b2a4d66bc4e0a91e9fea86019ed",
   "base_ref": "refs/heads/main",
-  "timestamp": "2026-12-15T17:18:01.290772424Z",
+  "timestamp": "2026-12-16T01:56:27.853501273Z",
   "custom_metrics": [
     {
       "key": "code_complexity",
@@ -12,17 +12,17 @@
         {
           "key": "function_count",
           "name": "Function count",
-          "value": 1341
+          "value": 1346
         },
         {
           "key": "cognitive_sum",
           "name": "Cognitive: total",
-          "value": 4961
+          "value": 4958
         },
         {
           "key": "cognitive_max",
           "name": "Cognitive: max",
-          "value": 45
+          "value": 30
         },
         {
           "key": "cognitive_median",
@@ -37,12 +37,12 @@
         {
           "key": "cyclomatic_sum",
           "name": "Cyclomatic: total",
-          "value": 5136
+          "value": 5141
         },
         {
           "key": "cyclomatic_max",
           "name": "Cyclomatic: max",
-          "value": 33
+          "value": 23
         },
         {
           "key": "cyclomatic_median",
