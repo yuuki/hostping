@@ -24,7 +24,7 @@ func TestZigSimMatchesGoSim(t *testing.T) {
 			if err := w.ApplyFault(fault); err != nil {
 				t.Fatal(err)
 			}
-			p := zigprobe.Prober{Sim: w, Graph: g, Iters: 64, TimeoutMS: 1000}
+			p := zigprobe.SimProber{Prober: zigprobe.Prober{Iters: 64, TimeoutMS: 1000}, World: w, Graph: g}
 			for _, n := range g.RNICs {
 				for _, ep := range g.Endpoints {
 					if _, ok := g.Path(n.ID, ep.ID); !ok {

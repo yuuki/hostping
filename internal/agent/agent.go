@@ -86,7 +86,6 @@ func probeTimeoutMS(d time.Duration) uint32 {
 
 func NewProber(cfg config.Config, g topology.Graph) (engine.Prober, *sim.World, error) {
 	p := zigprobe.Prober{
-		Graph:           g,
 		Iters:           cfg.Iters,
 		MutualIters:     cfg.MutualIters,
 		MemWarmup:       cfg.MemWarmup,
@@ -100,8 +99,7 @@ func NewProber(cfg config.Config, g topology.Graph) (engine.Prober, *sim.World, 
 		if err := w.ApplyFault(cfg.SimFault); err != nil {
 			return nil, nil, err
 		}
-		p.Sim = w
-		return p, w, nil
+		return zigprobe.SimProber{Prober: p, World: w, Graph: g}, w, nil
 	}
 	return p, nil, nil
 }

@@ -28,23 +28,17 @@ func TestMemWarmupReachesMemoryRequestOnly(t *testing.T) {
 		t.Fatal("Fig.2 needs a memory and a GPU endpoint")
 	}
 
-	p := Prober{Graph: g, MemWarmup: 50 * time.Millisecond}
-	_, ns, err := loopbackReqFields(p, rnic, mem)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := Prober{MemWarmup: 50 * time.Millisecond}
+	_, ns := loopbackReqFields(p, rnic, mem)
 	if ns != uint64(50*time.Millisecond) {
 		t.Errorf("memory endpoint mem_warmup_ns = %d, want %d", ns, 50*time.Millisecond)
 	}
-	_, ns, err = loopbackReqFields(p, rnic, gpu)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, ns = loopbackReqFields(p, rnic, gpu)
 	if ns != 0 {
 		t.Errorf("GPU endpoint mem_warmup_ns = %d, want 0", ns)
 	}
 
-	_, ns, _ = loopbackReqFields(Prober{Graph: g}, rnic, mem)
+	_, ns = loopbackReqFields(Prober{}, rnic, mem)
 	if ns != 0 {
 		t.Errorf("off by default: mem_warmup_ns = %d, want 0", ns)
 	}
@@ -61,10 +55,7 @@ func TestProberIterDefaults(t *testing.T) {
 			break
 		}
 	}
-	iters, _, err := loopbackReqFields(Prober{Graph: g}, g.RNICs[0], mem)
-	if err != nil {
-		t.Fatal(err)
-	}
+	iters, _ := loopbackReqFields(Prober{}, g.RNICs[0], mem)
 	if iters != 512 {
 		t.Errorf("loopback iters = %d, want 512", iters)
 	}
@@ -88,9 +79,9 @@ func TestMemWarmupLeavesSimUnchanged(t *testing.T) {
 			break
 		}
 	}
-	off := Prober{Sim: w, Graph: g, TimeoutMS: 1000}
+	off := SimProber{Prober: Prober{TimeoutMS: 1000}, World: w, Graph: g}
 	on := off
-	on.MemWarmup = 100 * time.Millisecond
+	on.Prober.MemWarmup = 100 * time.Millisecond
 	a, err := off.Loopback(context.Background(), g.RNICs[0], mem, 1, 256*1024)
 	if err != nil {
 		t.Fatal(err)

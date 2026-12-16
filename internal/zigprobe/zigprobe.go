@@ -13,16 +13,12 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/yuuki/hostping/internal/baseline"
 	"github.com/yuuki/hostping/internal/model"
-	"github.com/yuuki/hostping/internal/sim"
-	"github.com/yuuki/hostping/internal/topology"
 )
 
-// Prober calls the Zig C ABI (ibverbs on hardware, Eq.1 when Sim is set).
+// Prober calls the Zig C ABI on hardware (ibverbs). It has no simulated
+// mode: the --sim world is probed with SimProber.
 type Prober struct {
-	Sim   *sim.World
-	Graph topology.Graph
 	// Iters is the loopback probe's WRITE pairs; 0 means 512.
 	Iters     uint32
 	TimeoutMS uint32
@@ -130,10 +126,12 @@ func (p Prober) Loopback(ctx context.Context, rnic model.RNIC, ep model.Endpoint
 	if err != nil {
 		return model.PathMeasurement{}, err
 	}
-	req, err := p.loopbackReq(rnic, ep, small, large, timeout)
-	if err != nil {
-		return model.PathMeasurement{}, err
-	}
+	return callLoopback(rnic, ep, p.loopbackReq(rnic, ep, small, large, timeout))
+}
+
+// callLoopback hands req to the C ABI and reads its result as the
+// measurement of rnic -> ep.
+func callLoopback(rnic model.RNIC, ep model.Endpoint, req C.hostping_loopback_req) (model.PathMeasurement, error) {
 	var res C.hostping_loopback_res
 	rc := C.hostping_loopback(&req, &res)
 	if rc != 0 {
@@ -166,7 +164,7 @@ func (p Prober) Loopback(ctx context.Context, rnic model.RNIC, ep model.Endpoint
 	}, nil
 }
 
-func (p Prober) loopbackReq(rnic model.RNIC, ep model.Endpoint, small, large, timeout uint32) (C.hostping_loopback_req, error) {
+func (p Prober) loopbackReq(rnic model.RNIC, ep model.Endpoint, small, large, timeout uint32) C.hostping_loopback_req {
 	var req C.hostping_loopback_req
 	cstr(&req.device, rnic.Device)
 	cstr(&req.endpoint, ep.ID)
@@ -187,21 +185,7 @@ func (p Prober) loopbackReq(rnic model.RNIC, ep model.Endpoint, small, large, ti
 	req.large_size = C.uint32_t(large)
 	req.iters = C.uint32_t(p.iters())
 	req.timeout_ms = C.uint32_t(timeout)
-	if p.Sim != nil {
-		path, ok := p.Graph.Path(rnic.ID, ep.ID)
-		if !ok {
-			return req, fmt.Errorf("no path %s -> %s", rnic.ID, ep.ID)
-		}
-		req.sim = 1
-		req.sim_path_bw_bps = C.uint64_t(p.Sim.PathBW(path))
-		req.sim_path_lat_ns = C.uint64_t(p.Sim.PathLatNs(path))
-		req.sim_tproc_ns = C.uint64_t(baseline.TprocNs)
-		v := p.Sim.Verbs(ep.ID)
-		req.sim_gpu_alloc_ns = C.uint64_t(v.GPUAlloc)
-		req.sim_mr_reg_ns = C.uint64_t(v.MRReg)
-		req.sim_qp_setup_ns = C.uint64_t(v.QPSetup)
-	}
-	return req, nil
+	return req
 }
 
 func (p Prober) Mutual(ctx context.Context, src, dst model.RNIC) (model.MutualMeasurement, error) {
@@ -209,7 +193,12 @@ func (p Prober) Mutual(ctx context.Context, src, dst model.RNIC) (model.MutualMe
 	if err != nil {
 		return model.MutualMeasurement{}, err
 	}
-	req := p.mutualReq(src, dst, timeout)
+	return callMutual(src, dst, p.mutualReq(src, dst, timeout))
+}
+
+// callMutual hands req to the C ABI and reads its result as the measurement
+// of src -> dst.
+func callMutual(src, dst model.RNIC, req C.hostping_mutual_req) (model.MutualMeasurement, error) {
 	var res C.hostping_mutual_res
 	rc := C.hostping_mutual(&req, &res)
 	if rc != 0 {
@@ -242,17 +231,6 @@ func (p Prober) mutualReq(src, dst model.RNIC, timeout uint32) C.hostping_mutual
 	req.iters = C.uint32_t(p.mutualIters())
 	req.timeout_ms = C.uint32_t(timeout)
 	req.transport = p.mutualTransport()
-	if p.Sim != nil {
-		req.sim = 1
-		m := p.Sim.Mutual(src.ID, dst.ID)
-		req.sim_rtt_ns = C.uint64_t(m.RTTnsP50)
-		if !m.Connected {
-			req.sim_connect_fail = 1
-		}
-		if m.LossRatio > 0 {
-			req.sim_loss_ppm = C.uint32_t(m.LossRatio * 1_000_000)
-		}
-	}
 	return req
 }
 
@@ -293,12 +271,8 @@ func mapProbeErr(rc int, msg string) error {
 
 // ReleaseGPU implements engine.GPUReleaser: it hands back the CUDA/HIP
 // runtime primary contexts the run's GPU loopbacks created, which the runtime
-// would otherwise keep for the life of the process. The simulator creates
-// none.
+// would otherwise keep for the life of the process.
 func (p Prober) ReleaseGPU() {
-	if p.Sim != nil {
-		return
-	}
 	C.hostping_gpu_release()
 }
 
@@ -318,9 +292,9 @@ func loopbackResABISize() int {
 // loopbackReqFields is what Loopback would hand to the C ABI for one path:
 // iters and mem_warmup_ns. Kept out of *_test.go for the same reason as
 // loopbackReqABISize.
-func loopbackReqFields(p Prober, rnic model.RNIC, ep model.Endpoint) (iters uint32, memWarmupNs uint64, err error) {
-	req, err := p.loopbackReq(rnic, ep, 1, 4096, p.timeoutMS())
-	return uint32(req.iters), uint64(req.mem_warmup_ns), err
+func loopbackReqFields(p Prober, rnic model.RNIC, ep model.Endpoint) (iters uint32, memWarmupNs uint64) {
+	req := p.loopbackReq(rnic, ep, 1, 4096, p.timeoutMS())
+	return uint32(req.iters), uint64(req.mem_warmup_ns)
 }
 
 // mutualReqIters is the iters Mutual would hand to the C ABI.

@@ -158,12 +158,12 @@ func TestNewProberCarriesMutualMsg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zp, ok := p.(zigprobe.Prober)
+	sp, ok := p.(zigprobe.SimProber)
 	if !ok {
-		t.Fatalf("prober is %T, want zigprobe.Prober", p)
+		t.Fatalf("prober is %T, want zigprobe.SimProber", p)
 	}
-	if zp.MutualMsg != 7 {
-		t.Fatalf("Prober.MutualMsg = %d, want 7", zp.MutualMsg)
+	if sp.Prober.MutualMsg != 7 {
+		t.Fatalf("SimProber.Prober.MutualMsg = %d, want 7", sp.Prober.MutualMsg)
 	}
 }
 

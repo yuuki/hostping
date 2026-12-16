@@ -31,7 +31,7 @@ func TestPaperCasesThroughZigABI(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := config.Defaults()
-			e := engine.New(cfg, g, zigprobe.Prober{Sim: w, Graph: g, Iters: cfg.Iters, TimeoutMS: 1000})
+			e := engine.New(cfg, g, zigprobe.SimProber{Prober: zigprobe.Prober{Iters: cfg.Iters, TimeoutMS: 1000}, World: w, Graph: g})
 			req := engine.RunRequest{
 				Trigger: model.TriggerManual, Mode: tc.mode, BusyRNICs: w.Busy,
 				Util: w.LinkUtil, PCIe: w.PCIe,
