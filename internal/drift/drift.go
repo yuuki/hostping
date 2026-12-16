@@ -368,7 +368,7 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 		bySample[[2]string{s.RNIC, s.Endpoint}] = s.Reading
 	}
 	var findings []model.DriftFinding
-	restarted, resumed, expired := map[string]int{}, map[string]int{}, 0
+	probes := probeChanges{restarted: map[string]int{}, resumed: map[string]int{}}
 	oldest := -1 // the first day of the oldest reference behind a finding
 	for _, p := range t.paths {
 		h := t.entry(p)
@@ -376,18 +376,7 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 			res.Paths = append(res.Paths, model.PathDrift{RNIC: p.RNIC, Endpoint: p.Endpoint, Reason: model.DriftNotTracked})
 			continue
 		}
-		if h.Probe != p.Probe {
-			if from, again := h.reprobe(p.Probe); again {
-				resumed[p.Probe]++
-			} else {
-				restarted[from+" -> "+p.Probe]++
-			}
-		} else if h.Before != nil && newDay {
-			if h.BeforeDays++; h.BeforeDays > probeGraceDays {
-				h.Before, h.BeforeDays = nil, 0
-				expired++
-			}
-		}
+		probes.apply(h, p.Probe, newDay)
 		h.Absent = 0
 		h.roll(day)
 		if r, ok := bySample[[2]string{p.RNIC, p.Endpoint}]; ok {
@@ -401,16 +390,7 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 			oldest = h.Ref.From
 		}
 	}
-	for _, change := range sortedKeys(restarted) {
-		res.Logs = append(res.Logs, fmt.Sprintf("%d paths start a new history: their readings were taken with other probe settings (%s) and are not comparable; the history so far is kept for %d days with a run, and is taken up again if the settings are changed back",
-			restarted[change], change, probeGraceDays))
-	}
-	for _, probe := range sortedKeys(resumed) {
-		res.Logs = append(res.Logs, fmt.Sprintf("%d paths take up the history they had before the probe settings were changed: the settings are %s again", resumed[probe], probe))
-	}
-	if expired > 0 {
-		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history %d paths had under their previous probe settings: the new settings have been in use on %d days with a run", expired, probeGraceDays))
-	}
+	probes.log(&res)
 	if n := t.expire(newDay); n > 0 {
 		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history of %d paths the topology has not had on %d days with a run", n, staleDays))
 	}
@@ -467,6 +447,47 @@ func (t *Tracker) clockBehind(day int, res *Result) bool {
 		days, dateOf(day), reset, healDays))
 	t.f.BehindSince = nil
 	return false
+}
+
+// probeChanges counts paths by change of probe settings for one run.
+type probeChanges struct {
+	restarted map[string]int
+	resumed   map[string]int
+	expired   int
+}
+
+// apply selects the history for this run before the path takes a reading.
+// Only a new day under unchanged settings counts against the grace period.
+func (c *probeChanges) apply(h *PathHistory, probe string, newDay bool) {
+	if h.Probe != probe {
+		if from, again := h.reprobe(probe); again {
+			c.resumed[probe]++
+		} else {
+			c.restarted[from+" -> "+probe]++
+		}
+		return
+	}
+	if h.Before == nil || !newDay {
+		return
+	}
+	h.BeforeDays++
+	if h.BeforeDays > probeGraceDays {
+		h.Before, h.BeforeDays = nil, 0
+		c.expired++
+	}
+}
+
+func (c *probeChanges) log(res *Result) {
+	for _, change := range sortedKeys(c.restarted) {
+		res.Logs = append(res.Logs, fmt.Sprintf("%d paths start a new history: their readings were taken with other probe settings (%s) and are not comparable; the history so far is kept for %d days with a run, and is taken up again if the settings are changed back",
+			c.restarted[change], change, probeGraceDays))
+	}
+	for _, probe := range sortedKeys(c.resumed) {
+		res.Logs = append(res.Logs, fmt.Sprintf("%d paths take up the history they had before the probe settings were changed: the settings are %s again", c.resumed[probe], probe))
+	}
+	if c.expired > 0 {
+		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history %d paths had under their previous probe settings: the new settings have been in use on %d days with a run", c.expired, probeGraceDays))
+	}
 }
 
 // sortedKeys is the keys of m in order.

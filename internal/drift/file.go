@@ -95,16 +95,37 @@ func (f *File) validate() error {
 	if f.BehindSince != nil && !dayOK(*f.BehindSince) {
 		return fmt.Errorf("clock_behind_since %d out of range", *f.BehindSince)
 	}
-	if err := textOK("software.kernel", f.Software.Kernel, maxText); err != nil {
+	if err := f.Software.validate(); err != nil {
 		return err
 	}
-	if err := textOK("software.hostping", f.Software.Hostping, maxText); err != nil {
+	if err := validateEvents(f.Events); err != nil {
 		return err
 	}
-	if len(f.Software.Firmware) > MaxPaths {
-		return fmt.Errorf("%d firmware versions", len(f.Software.Firmware))
+	for k, h := range f.Paths {
+		if err := keyOK("paths", k); err != nil {
+			return err
+		}
+		if h == nil {
+			return fmt.Errorf("paths[%q] is null", k)
+		}
+		if err := h.validate(); err != nil {
+			return fmt.Errorf("paths[%q]: %v", k, err)
+		}
 	}
-	for k, v := range f.Software.Firmware {
+	return nil
+}
+
+func (sw Software) validate() error {
+	if err := textOK("software.kernel", sw.Kernel, maxText); err != nil {
+		return err
+	}
+	if err := textOK("software.hostping", sw.Hostping, maxText); err != nil {
+		return err
+	}
+	if len(sw.Firmware) > MaxPaths {
+		return fmt.Errorf("%d firmware versions", len(sw.Firmware))
+	}
+	for k, v := range sw.Firmware {
 		if err := keyOK("software.firmware", k); err != nil {
 			return err
 		}
@@ -112,11 +133,15 @@ func (f *File) validate() error {
 			return err
 		}
 	}
+	return nil
+}
+
+func validateEvents(events []Event) error {
 	// At most maxEventsPer of the kernel, of hostping and of every RNIC.
-	if len(f.Events) > maxEventsPer*(MaxPaths+2) {
-		return fmt.Errorf("%d events", len(f.Events))
+	if len(events) > maxEventsPer*(MaxPaths+2) {
+		return fmt.Errorf("%d events", len(events))
 	}
-	for i, e := range f.Events {
+	for i, e := range events {
 		if !dayOK(e.Day) {
 			return fmt.Errorf("events[%d]: day %d out of range", i, e.Day)
 		}
@@ -129,17 +154,6 @@ func (f *File) validate() error {
 			if err := keyOK("events device", e.Device); err != nil {
 				return err
 			}
-		}
-	}
-	for k, h := range f.Paths {
-		if err := keyOK("paths", k); err != nil {
-			return err
-		}
-		if h == nil {
-			return fmt.Errorf("paths[%q] is null", k)
-		}
-		if err := h.validate(); err != nil {
-			return fmt.Errorf("paths[%q]: %v", k, err)
 		}
 	}
 	return nil
@@ -195,25 +209,36 @@ func (h *PathHistory) validateOwn() error {
 			return fmt.Errorf("reference: %v", err)
 		}
 	}
-	if o := h.Open; o != nil {
-		if !dayOK(o.Day) || o.Day <= last {
-			return fmt.Errorf("open: day %d out of range or not after day %d", o.Day, last)
-		}
-		if o.Seen < 1 || o.Seen > maxSeen {
-			return fmt.Errorf("open: seen %d", o.Seen)
-		}
-		if o.Stride < 1 || o.Stride > maxStride || o.Stride&(o.Stride-1) != 0 {
-			return fmt.Errorf("open: stride %d is not a power of two up to %d", o.Stride, maxStride)
-		}
-		if len(o.Samples) < 1 || len(o.Samples) > openCap {
-			return fmt.Errorf("open: %d samples", len(o.Samples))
-		}
-		for i, s := range o.Samples {
-			if err := checkReading(s); err != nil {
-				return fmt.Errorf("open: samples[%d]: %v", i, err)
-			}
+	if h.Open != nil {
+		if err := h.Open.validateAfter(last); err != nil {
+			return fmt.Errorf("open: %v", err)
 		}
 	}
+	return h.validateVerdicts()
+}
+
+func (o *OpenDay) validateAfter(last int) error {
+	if !dayOK(o.Day) || o.Day <= last {
+		return fmt.Errorf("day %d out of range or not after day %d", o.Day, last)
+	}
+	if o.Seen < 1 || o.Seen > maxSeen {
+		return fmt.Errorf("seen %d", o.Seen)
+	}
+	if o.Stride < 1 || o.Stride > maxStride || o.Stride&(o.Stride-1) != 0 {
+		return fmt.Errorf("stride %d is not a power of two up to %d", o.Stride, maxStride)
+	}
+	if len(o.Samples) < 1 || len(o.Samples) > openCap {
+		return fmt.Errorf("%d samples", len(o.Samples))
+	}
+	for i, s := range o.Samples {
+		if err := checkReading(s); err != nil {
+			return fmt.Errorf("samples[%d]: %v", i, err)
+		}
+	}
+	return nil
+}
+
+func (h *PathHistory) validateVerdicts() error {
 	for s, v := range h.Drifted {
 		if !knownSignal(string(s)) {
 			return fmt.Errorf("drifted: unknown signal %q", s)
