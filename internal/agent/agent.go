@@ -110,10 +110,9 @@ type rig struct {
 	eng *engine.Engine
 	// host is where the run's inputs other than the probes come from: the
 	// machine, or the --sim world.
-	host    host
-	sampler monitor.Sampler
-	mon     *monitor.Monitor
-	close   func()
+	host  host
+	mon   *monitor.Monitor
+	close func()
 	// logf receives the operator log lines (logging.Infof in the binaries).
 	logf func(format string, args ...any)
 }
@@ -171,17 +170,14 @@ func newRig(cfg config.Config, logf func(string, ...any)) (*rig, error) {
 		if cfg.PCIeInterval > 0 && !cfg.Once {
 			s.PCIe = simPCIeLinks(world, g, time.Now)
 		}
-		rt.sampler = s
+		rt.mon = monitor.New(cfg, g, s)
+		rt.host = simHost{world: world}
 	} else {
 		s, closeUncore := liveSampler(g, cfg)
 		s.PCIe = livePCIeLinks(g, cfg, logf)
-		rt.sampler, rt.close = s, closeUncore
-	}
-	rt.mon = monitor.New(cfg, g, rt.sampler)
-	if world != nil {
-		rt.host = simHost{world: world}
-	} else {
-		rt.host = liveHost{g: g, sampler: rt.sampler, mon: rt.mon, cfg: cfg}
+		rt.close = closeUncore
+		rt.mon = monitor.New(cfg, g, s)
+		rt.host = liveHost{g: g, sampler: s, mon: rt.mon, cfg: cfg}
 	}
 	return rt, nil
 }

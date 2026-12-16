@@ -59,7 +59,7 @@ func (h simHost) pcie() map[string]model.PCIeConfig { return h.world.PCIeConfigs
 
 func (h simHost) hints() map[string]string { return h.world.Hints() }
 
-func (h simHost) onceRequest(ctx context.Context) (engine.RunRequest, error) {
+func (h simHost) onceRequest(context.Context) (engine.RunRequest, error) {
 	req := engine.RunRequest{
 		Trigger:        model.TriggerManual,
 		PCIe:           h.pcie(),
@@ -68,12 +68,12 @@ func (h simHost) onceRequest(ctx context.Context) (engine.RunRequest, error) {
 		Mode:           model.ModeIdle,
 		GPUComputeMode: h.world.ComputeModes(),
 		BusyRNICs:      h.world.Busy,
+		Util:           h.world.Util(),
 	}
 	if len(req.BusyRNICs) > 0 {
 		req.Mode = model.ModeBusy
 		req.HostIdle = false
 	}
-	req.Util = h.util(ctx, req.Util)
 	return req, nil
 }
 
