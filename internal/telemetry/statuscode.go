@@ -158,10 +158,5 @@ func statusCodeRows() []statusCodeRow {
 // code of every code gauge, naming it. It is fixed by the tables above and
 // observed on every collection, so it is on /metrics from the first scrape.
 func (t *Telemetry) registerStatusCodeInfo() error {
-	rows := statusCodeRows()
-	sets := make([]attribute.Set, len(rows))
-	for i, r := range rows {
-		sets[i] = r.attrs()
-	}
-	return t.constGauge("hostping.status_code.info", "Always 1; names the status or reason that code means on the code gauge named by metric", sets)
+	return infoGauge(t, "hostping.status_code.info", "Always 1; names the status or reason that code means on the code gauge named by metric", statusCodeRows(), statusCodeRow.attrs)
 }
