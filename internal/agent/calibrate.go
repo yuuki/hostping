@@ -15,8 +15,6 @@ import (
 	"github.com/yuuki/hostping/internal/engine"
 	"github.com/yuuki/hostping/internal/logging"
 	"github.com/yuuki/hostping/internal/model"
-	"github.com/yuuki/hostping/internal/monitor"
-	"github.com/yuuki/hostping/internal/sim"
 	"github.com/yuuki/hostping/internal/topology"
 )
 
@@ -84,13 +82,7 @@ func Calibrate(cfg config.Config, opt CalibrateOptions) (CalibrateResult, error)
 	rt.eng.SkipBWRecheck = true
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	var gate idleGate
-	if rt.world != nil {
-		gate = simGate{world: rt.world, g: rt.g}
-	} else {
-		gate = liveGate{mon: rt.mon, sampler: rt.sampler, g: rt.g, cfg: cfg}
-	}
-	reps, discarded, err := calibrateLoop(ctx, rt.eng, gate, opt, logging.Infof)
+	reps, discarded, err := calibrateLoop(ctx, rt.eng, rt.host.calibrateGate(), opt, logging.Infof)
 	if err != nil {
 		return CalibrateResult{}, err
 	}
@@ -158,40 +150,36 @@ func calibrateLoop(ctx context.Context, eng runner, gate idleGate, opt Calibrate
 // simGate is the simulator: idle unless a --fault loaded an RNIC, and with no
 // load that can come back during a run.
 type simGate struct {
-	world *sim.World
-	g     topology.Graph
+	h simHost
 }
 
-func (s simGate) before(context.Context) (engine.RunRequest, error) {
-	if busy := sortedKeys(s.world.Busy); len(busy) > 0 {
+func (s simGate) before(ctx context.Context) (engine.RunRequest, error) {
+	if busy := sortedKeys(s.h.world.Busy); len(busy) > 0 {
 		return engine.RunRequest{}, fmt.Errorf("%w: busy RNICs %s", errHostBusy, strings.Join(busy, ","))
 	}
 	return engine.RunRequest{
 		Trigger:        model.TriggerManual,
 		Mode:           model.ModeIdle,
 		HostIdle:       true,
-		Util:           s.world.Util(),
-		PCIe:           pcieFrom(s.world, s.g),
-		Hints:          hintsFrom(s.world),
-		GPUComputeMode: s.world.ComputeModes(),
+		Util:           s.h.util(ctx, nil),
+		PCIe:           s.h.pcie(),
+		Hints:          s.h.hints(),
+		GPUComputeMode: s.h.world.ComputeModes(),
 	}, nil
 }
 
-func (simGate) after(context.Context) (bool, string, error) { return true, "", nil }
+func (s simGate) after(ctx context.Context) (bool, string, error) { return s.h.confirmIdle(ctx, nil) }
 
 // liveGate reads the hardware monitor the way a live one-shot diagnose does.
 type liveGate struct {
-	mon     *monitor.Monitor
-	sampler monitor.Sampler
-	g       topology.Graph
-	cfg     config.Config
+	h liveHost
 }
 
 func (l liveGate) before(ctx context.Context) (engine.RunRequest, error) {
-	if _, err := l.mon.Poll(ctx); err != nil {
+	if _, err := l.h.mon.Poll(ctx); err != nil {
 		return engine.RunRequest{}, fmt.Errorf("monitor warmup: %w", err)
 	}
-	dec, err := pollAfter(ctx, l.mon, l.cfg.MetricInterval)
+	dec, err := pollAfter(ctx, l.h.mon, l.h.cfg.MetricInterval)
 	if err != nil {
 		return engine.RunRequest{}, err
 	}
@@ -212,14 +200,14 @@ func (l liveGate) before(ctx context.Context) (engine.RunRequest, error) {
 		return engine.RunRequest{}, fmt.Errorf("%w: %s", errHostBusy, why)
 	}
 	req.Trigger = model.TriggerManual
-	req.PCIe = pcieFrom(nil, l.g)
-	req.Util = utilFrom(ctx, nil, l.sampler, req.Util)
+	req.PCIe = l.h.pcie()
+	req.Util = l.h.util(ctx, req.Util)
 	return req, nil
 }
 
 func (l liveGate) after(ctx context.Context) (bool, string, error) {
 	// No CPU package may be loaded after a calibration run either.
-	return confirmIdleAfterRun(ctx, l.mon, l.cfg, nil)
+	return l.h.confirmIdle(ctx, nil)
 }
 
 func sortedKeys(m map[string]bool) []string {

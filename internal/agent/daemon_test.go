@@ -78,7 +78,7 @@ func newTestDaemon(t *testing.T, prober engine.Prober) *testDaemon {
 		t.Fatal(err)
 	}
 	td.daemon = &daemon{
-		rig:  &rig{g: g, eng: eng, sampler: s, mon: mon, logf: nolog},
+		rig:  &rig{g: g, eng: eng, host: liveHost{g: g, sampler: s, mon: mon, cfg: cfg}, mon: mon, logf: nolog},
 		tel:  tel,
 		live: telemetry.NewLiveness(cfg.MetricInterval, func() time.Time { return td.clk }),
 		rp:   &reporter{format: config.ReportFormatJSON, stdout: io.Discard, now: time.Now, logf: nolog},

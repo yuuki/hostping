@@ -35,7 +35,7 @@ func TestMutualConnectFailureIsAMeasurement(t *testing.T) {
 	if err := w.ApplyFault("connect_fail:rnic0"); err != nil {
 		t.Fatal(err)
 	}
-	p := Prober{Sim: w, Graph: g, Iters: 1, TimeoutMS: 200}
+	p := SimProber{Prober: Prober{Iters: 1, TimeoutMS: 200}, World: w, Graph: g}
 	m, err := p.Mutual(context.Background(), g.RNICs[0], g.RNICs[1])
 	if err != nil {
 		t.Fatalf("connect failure must be a measurement, got error %v", err)
@@ -55,13 +55,13 @@ func TestMutualMsgSizeBound(t *testing.T) {
 	g := topology.Fig2()
 	w := sim.New(g)
 	for _, size := range []uint32{0, 1, 4096} {
-		p := Prober{Sim: w, Graph: g, Iters: 4, TimeoutMS: 200, MutualMsg: size}
+		p := SimProber{Prober: Prober{Iters: 4, TimeoutMS: 200, MutualMsg: size}, World: w, Graph: g}
 		m, err := p.Mutual(context.Background(), g.RNICs[0], g.RNICs[1])
 		if err != nil || !m.Connected || m.RTTnsP50 == 0 {
 			t.Fatalf("MutualMsg=%d: m=%+v err=%v", size, m, err)
 		}
 	}
-	p := Prober{Sim: w, Graph: g, Iters: 4, TimeoutMS: 200, MutualMsg: 4097}
+	p := SimProber{Prober: Prober{Iters: 4, TimeoutMS: 200, MutualMsg: 4097}, World: w, Graph: g}
 	m, err := p.Mutual(context.Background(), g.RNICs[0], g.RNICs[1])
 	if !errors.Is(err, model.ErrProbe) {
 		t.Fatalf("MutualMsg=4097 must be ErrProbe, got m=%+v err=%v", m, err)
