@@ -103,8 +103,8 @@ func TestFlagsGoldenCount(t *testing.T) {
 	_, fs := newFlagSet(t)
 	n := 0
 	fs.VisitAll(func(*flag.Flag) { n++ })
-	if n != 54 {
-		t.Fatalf("RegisterFlags registers %d flags, want 54 (update this test and the goldens together with an intended change)", n)
+	if n != 56 {
+		t.Fatalf("RegisterFlags registers %d flags, want 56 (update this test and the goldens together with an intended change)", n)
 	}
 }
 
@@ -217,6 +217,13 @@ func TestFlagValueSetErrors(t *testing.T) {
 		{"pcie-ber", "1e-5", `1e-05 out of range [0, 1e-06]`},
 		{"pcie-ber", "NaN", `NaN out of range [0, 1e-06]`},
 		{"pcie-ber", "low", `strconv.ParseFloat: parsing "low": invalid syntax`},
+		// The one bounded float with a lower bound above 0.
+		{"drift-th", "0", `0 out of range [0.01, 0.5]`},
+		{"drift-th", "0.009", `0.009 out of range [0.01, 0.5]`},
+		{"drift-th", "0.51", `0.51 out of range [0.01, 0.5]`},
+		{"drift-th", "-0.05", `-0.05 out of range [0.01, 0.5]`},
+		{"drift-th", "NaN", `NaN out of range [0.01, 0.5]`},
+		{"drift-th", "5%", `strconv.ParseFloat: parsing "5%": invalid syntax`},
 
 		// Bounded duration: [0s, max]; the duration is printed as
 		// time.Duration formats it, so 1m reads 1m0s and 10001ns 10.001µs.
@@ -630,6 +637,40 @@ func TestValidatePCIe(t *testing.T) {
 	// ratio it judges against is the PCI Express 10^-12.
 	if d := Defaults(); d.PCIeInterval != 0 || d.PCIeProbeInterval != 0 || d.PCIeBER != 1e-12 {
 		t.Errorf("defaults: interval %v probe interval %v BER %v, want 0, 0 and 1e-12", d.PCIeInterval, d.PCIeProbeInterval, d.PCIeBER)
+	}
+}
+
+// TestValidateDriftMessages pins the ValidateDrift rejection text and that
+// only a daemon with --drift-tracking is checked.
+func TestValidateDriftMessages(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  Config
+		want string
+	}{
+		{Config{DriftTracking: true, DriftTh: 0.05}, "--drift-tracking needs --state-dir: the drift history must outlive the daemon"},
+		{Config{DriftTracking: true, StateDir: "/var/lib/hostping"}, "--drift-th 0 out of range [0.01, 0.5]"},
+		{Config{DriftTracking: true, StateDir: "/var/lib/hostping", DriftTh: 0.6}, "--drift-th 0.6 out of range [0.01, 0.5]"},
+	} {
+		err := tc.cfg.ValidateDrift()
+		if err == nil {
+			t.Errorf("%+v: accepted, want %q", tc.cfg, tc.want)
+			continue
+		}
+		if got := err.Error(); got != tc.want {
+			t.Errorf("%+v:\n got %q\nwant %q", tc.cfg, got, tc.want)
+		}
+	}
+	for _, ok := range []Config{
+		{},
+		{DriftTh: 7},                    // unused without --drift-tracking
+		{StateDir: "/var/lib/hostping"}, // a state directory alone tracks nothing
+		{DriftTracking: true, Once: true},
+		{DriftTracking: true, StateDir: "/var/lib/hostping", DriftTh: MinDriftTh},
+		{DriftTracking: true, StateDir: "/var/lib/hostping", DriftTh: MaxDriftTh},
+	} {
+		if err := ok.ValidateDrift(); err != nil {
+			t.Errorf("%+v: %v", ok, err)
+		}
 	}
 }
 

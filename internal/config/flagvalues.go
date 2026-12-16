@@ -105,10 +105,18 @@ const MaxPCIeBER = 1e-6
 // MaxPCIeProbeInterval bounds --pcie-probe-interval.
 const MaxPCIeProbeInterval = 24 * time.Hour
 
-// boundedFloat is a float64 flag that rejects values outside [0, max].
+// MinDriftTh and MaxDriftTh bound --drift-th. Below 1% the run-to-run
+// spread of a healthy path decides; a path half as fast as its own
+// reference is far past its distance baseline already.
+const (
+	MinDriftTh = 0.01
+	MaxDriftTh = 0.5
+)
+
+// boundedFloat is a float64 flag that rejects values outside [min, max].
 type boundedFloat struct {
-	p   *float64
-	max float64
+	p        *float64
+	min, max float64
 }
 
 func (v *boundedFloat) String() string {
@@ -123,8 +131,8 @@ func (v *boundedFloat) Set(s string) error {
 	if err != nil {
 		return err
 	}
-	if !(f >= 0 && f <= v.max) {
-		return fmt.Errorf("%v out of range [0, %v]", f, v.max)
+	if !(f >= v.min && f <= v.max) {
+		return fmt.Errorf("%v out of range [%v, %v]", f, v.min, v.max)
 	}
 	*v.p = f
 	return nil
