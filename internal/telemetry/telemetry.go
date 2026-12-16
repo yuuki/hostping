@@ -591,6 +591,16 @@ func (t *Telemetry) constGauge(name, desc string, sets []attribute.Set) error {
 	return err
 }
 
+// infoGauge registers name as a constGauge with one series per item, whose
+// attributes attrs gives.
+func infoGauge[T any](t *Telemetry, name, desc string, items []T, attrs func(T) attribute.Set) error {
+	sets := make([]attribute.Set, len(items))
+	for i, item := range items {
+		sets[i] = attrs(item)
+	}
+	return t.constGauge(name, desc, sets)
+}
+
 // unknownAttr is the value of an identity attribute discovery could not
 // fill, as topology discovery spells an unknown fabric.
 const unknownAttr = "unknown"
@@ -653,18 +663,10 @@ func endpointInfoAttrs(e model.Endpoint) attribute.Set {
 // so they are on /metrics from the first scrape. RNICs dropped by
 // --exclude-rnic are not in rnics and get no series.
 func (t *Telemetry) registerTopologyInfo(rnics []model.RNIC, endpoints []model.Endpoint) error {
-	rnicSets := make([]attribute.Set, len(rnics))
-	for i, n := range rnics {
-		rnicSets[i] = rnicInfoAttrs(n)
-	}
-	epSets := make([]attribute.Set, len(endpoints))
-	for i, e := range endpoints {
-		epSets[i] = endpointInfoAttrs(e)
-	}
-	if err := t.constGauge("hostping.rnic.info", "Always 1; the attributes identify the RNIC (IB device, PCI BDF, netdev, link layer, fabric, NUMA placement)", rnicSets); err != nil {
+	if err := infoGauge(t, "hostping.rnic.info", "Always 1; the attributes identify the RNIC (IB device, PCI BDF, netdev, link layer, fabric, NUMA placement)", rnics, rnicInfoAttrs); err != nil {
 		return err
 	}
-	return t.constGauge("hostping.endpoint.info", "Always 1; the attributes identify the loopback endpoint (kind, index, PCI BDF, root port, NUMA placement)", epSets)
+	return infoGauge(t, "hostping.endpoint.info", "Always 1; the attributes identify the loopback endpoint (kind, index, PCI BDF, root port, NUMA placement)", endpoints, endpointInfoAttrs)
 }
 
 // diagramNodeAttrs is the attribute set of one hostping.topology.node.info
@@ -712,18 +714,10 @@ func diagramEdgeAttrs(e model.TopologyEdge) attribute.Set {
 // topology diagram, for a dashboard's node graph. They are observed on every
 // collection, like the other info series.
 func (t *Telemetry) registerDiagramInfo(nodes []model.TopologyNode, edges []model.TopologyEdge) error {
-	nodeSets := make([]attribute.Set, len(nodes))
-	for i, n := range nodes {
-		nodeSets[i] = diagramNodeAttrs(n)
-	}
-	edgeSets := make([]attribute.Set, len(edges))
-	for i, e := range edges {
-		edgeSets[i] = diagramEdgeAttrs(e)
-	}
-	if err := t.constGauge("hostping.topology.node.info", "Always 1; one series per node of the host topology diagram (CPU package, NUMA node, memory, root port, PCIe switch, RNIC, GPU)", nodeSets); err != nil {
+	if err := infoGauge(t, "hostping.topology.node.info", "Always 1; one series per node of the host topology diagram (CPU package, NUMA node, memory, root port, PCIe switch, RNIC, GPU)", nodes, diagramNodeAttrs); err != nil {
 		return err
 	}
-	return t.constGauge("hostping.topology.edge.info", "Always 1; one series per edge of the host topology diagram, source upstream of target; link names the link of hostping.link.status_code", edgeSets)
+	return infoGauge(t, "hostping.topology.edge.info", "Always 1; one series per edge of the host topology diagram, source upstream of target; link names the link of hostping.link.status_code", edges, diagramEdgeAttrs)
 }
 
 // RecordReport writes one report to the instruments. It holds no lock: every
