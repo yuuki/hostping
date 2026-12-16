@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yuuki/hostping/internal/logging"
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/topology"
 )
@@ -95,7 +96,7 @@ type Loop struct {
 	pairs map[[2]int]int
 	now   func() time.Time
 	intn  func(int) int
-	logf  func(string, ...any)
+	logf  logging.Func
 
 	// Owned by the Run goroutine.
 	pending map[uint32]probe
@@ -132,7 +133,7 @@ func WithIntN(intn func(int) int) Option {
 }
 
 // WithLogf receives the loop's own messages (a failing transport wait).
-func WithLogf(logf func(string, ...any)) Option {
+func WithLogf(logf logging.Func) Option {
 	return func(l *Loop) {
 		if logf != nil {
 			l.logf = logf

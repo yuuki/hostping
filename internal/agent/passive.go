@@ -10,6 +10,7 @@ import (
 
 	"github.com/yuuki/hostping/internal/analyzer"
 	"github.com/yuuki/hostping/internal/config"
+	"github.com/yuuki/hostping/internal/logging"
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/monitor"
 	"github.com/yuuki/hostping/internal/pci"
@@ -54,7 +55,7 @@ import (
 type passiveWatch struct {
 	g     topology.Graph
 	every time.Duration
-	logf  func(format string, args ...any)
+	logf  logging.Func
 
 	// latest is the monitor's last passive reading, nil before the first.
 	latest *model.PCIePassive
@@ -77,7 +78,7 @@ type passiveEvent struct {
 	ended    bool
 }
 
-func newPassiveWatch(cfg config.Config, g topology.Graph, logf func(string, ...any)) *passiveWatch {
+func newPassiveWatch(cfg config.Config, g topology.Graph, logf logging.Func) *passiveWatch {
 	if cfg.PCIeInterval <= 0 || cfg.Once {
 		return nil
 	}
@@ -320,7 +321,7 @@ func (p *passiveWatch) emitted(now time.Time, rep model.Report) {
 
 // livePCIeLinks is the PCIe links the live sampler reads passively, or nil
 // when --pcie-interval is off. It says what it reads and what it cannot.
-func livePCIeLinks(g topology.Graph, cfg config.Config, logf func(string, ...any)) []monitor.PCIeLinkSpec {
+func livePCIeLinks(g topology.Graph, cfg config.Config, logf logging.Func) []monitor.PCIeLinkSpec {
 	if cfg.PCIeInterval <= 0 || cfg.Once {
 		return nil
 	}

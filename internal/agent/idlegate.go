@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yuuki/hostping/internal/config"
+	"github.com/yuuki/hostping/internal/logging"
 	"github.com/yuuki/hostping/internal/telemetry"
 )
 
@@ -43,7 +44,7 @@ type schedGate struct {
 	timeout time.Duration
 	// run executes the gate; nil runs path (runIdleGate). Tests inject it.
 	run  func(ctx context.Context, path string, timeout time.Duration) idleGateOutcome
-	logf func(format string, args ...any)
+	logf logging.Func
 	// last is the previous attempt's reason ("" while allowed), for logging
 	// state changes only.
 	last string
@@ -58,7 +59,7 @@ type idleGateOutcome struct {
 
 // newSchedGate returns the gate cfg asks for, or nil when there is none (a nil
 // gate allows every run).
-func newSchedGate(cfg config.Config, logf func(format string, args ...any)) *schedGate {
+func newSchedGate(cfg config.Config, logf logging.Func) *schedGate {
 	if cfg.IdleGateCommand == "" {
 		return nil
 	}

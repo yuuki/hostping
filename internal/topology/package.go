@@ -12,7 +12,7 @@ import (
 )
 
 // logf is where discovery reports a fallback; tests replace it.
-var logf = logging.Infof
+var logf logging.Func = logging.Infof
 
 // ParseCPUList parses a kernel CPU list such as "0,56" or "0-3,8". It is
 // sysfs.ParseCPUList, kept here for the callers that reach it through

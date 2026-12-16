@@ -116,7 +116,7 @@ type Monitor struct {
 	MutualAlarm func() bool
 	// Logf receives the counter source reports (a PFC or drop counter with
 	// no source, one that stops or resumes reading). nil logs through zerolog.
-	Logf func(format string, args ...any)
+	Logf logging.Func
 	// pauseSrc and dropSrc follow each RNIC's counter sources across polls,
 	// re-baselines included.
 	pauseSrc map[string]*sourceTrack

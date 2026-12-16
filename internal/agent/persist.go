@@ -7,6 +7,7 @@ import (
 
 	"github.com/yuuki/hostping/internal/config"
 	"github.com/yuuki/hostping/internal/engine"
+	"github.com/yuuki/hostping/internal/logging"
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/monitor"
 	"github.com/yuuki/hostping/internal/state"
@@ -29,14 +30,14 @@ type persister struct {
 	dirty bool // cur holds a restored or recorded run, worth writing on shutdown
 	cfg   config.Config
 	now   func() time.Time
-	logf  func(format string, args ...any)
+	logf  logging.Func
 }
 
 // newPersister opens --state-dir for the daemon. A directory that cannot be
 // created or written is an error, so a wrong path fails at start-up like
 // --report-file; an unreadable boot ID only switches persistence off, since
 // without it a state file from before a reboot could not be told apart.
-func newPersister(cfg config.Config, g topology.Graph, bootID func() (string, error), now func() time.Time, logf func(string, ...any)) (*persister, error) {
+func newPersister(cfg config.Config, g topology.Graph, bootID func() (string, error), now func() time.Time, logf logging.Func) (*persister, error) {
 	p := &persister{cfg: cfg, now: now, logf: logf}
 	if cfg.StateDir == "" || cfg.Once {
 		return p, nil

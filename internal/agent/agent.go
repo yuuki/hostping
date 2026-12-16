@@ -116,10 +116,10 @@ type rig struct {
 	mon     *monitor.Monitor
 	close   func()
 	// logf receives the operator log lines (logging.Infof in the binaries).
-	logf func(format string, args ...any)
+	logf logging.Func
 }
 
-func newRig(cfg config.Config, logf func(string, ...any)) (*rig, error) {
+func newRig(cfg config.Config, logf logging.Func) (*rig, error) {
 	if err := cfg.ValidateMutual(); err != nil {
 		return nil, err
 	}
@@ -445,7 +445,7 @@ const mutualMinProbes = 10
 // the schedule is off, there is nothing to pair, or no endpoint opens. The
 // returned channel is closed once the loop has stopped and closed its
 // endpoints.
-func startMutualLoop(ctx context.Context, cfg config.Config, g topology.Graph, world *sim.World, logf func(string, ...any)) (*mutual.Loop, <-chan struct{}) {
+func startMutualLoop(ctx context.Context, cfg config.Config, g topology.Graph, world *sim.World, logf logging.Func) (*mutual.Loop, <-chan struct{}) {
 	if cfg.MutualInterval <= 0 {
 		return nil, nil
 	}

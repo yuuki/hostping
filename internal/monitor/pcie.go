@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yuuki/hostping/internal/logging"
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/pci"
 	"github.com/yuuki/hostping/internal/topology"
@@ -123,11 +124,11 @@ func pcieNoBudget(fast string) string {
 // pcieWatch is the passive state of every watched link across samples.
 type pcieWatch struct {
 	ber   float64
-	logf  func(format string, args ...any)
+	logf  logging.Func
 	links map[string]*pcieLinkTrack
 }
 
-func newPCIeWatch(ber float64, logf func(string, ...any)) *pcieWatch {
+func newPCIeWatch(ber float64, logf logging.Func) *pcieWatch {
 	return &pcieWatch{ber: ber, logf: logf, links: map[string]*pcieLinkTrack{}}
 }
 

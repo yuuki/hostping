@@ -53,7 +53,7 @@ type Engine struct {
 	// Logf receives the aggregated engine reports (skipped endpoints, an empty
 	// mutual pair set). A nil Logf logs through zerolog, which is
 	// where the agent writes everything else.
-	Logf func(format string, args ...any)
+	Logf logging.Func
 	// SkipLatencyRecheck turns off the paired latency re-measurement
 	// (recheckLatency). Calibrate sets it: it reads only the sweep's
 	// readings, never the latency verdict, so the recheck would only

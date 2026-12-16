@@ -97,7 +97,7 @@ func Calibrate(cfg config.Config, opt CalibrateOptions) (CalibrateResult, error)
 	return CalibrateResult{Graph: rt.g, Reports: reps, Discarded: discarded}, nil
 }
 
-func calibrateLoop(ctx context.Context, eng runner, gate idleGate, opt CalibrateOptions, logf func(string, ...any)) ([]model.Report, int, error) {
+func calibrateLoop(ctx context.Context, eng runner, gate idleGate, opt CalibrateOptions, logf logging.Func) ([]model.Report, int, error) {
 	if opt.Runs < 1 {
 		return nil, 0, fmt.Errorf("--runs must be at least 1, got %d", opt.Runs)
 	}

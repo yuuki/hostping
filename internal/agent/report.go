@@ -41,7 +41,7 @@ type reporter struct {
 	build  buildinfo.Info
 	now    func() time.Time
 	// logf receives the baselines, diagnoses and write failures.
-	logf func(format string, args ...any)
+	logf logging.Func
 }
 
 // newReporter checks that the report file can be opened for appending, so a
