@@ -101,6 +101,9 @@ type Endpoint struct {
 	NUMA     int          `json:"numa"`
 	PCIeBDF  string       `json:"pcie_bdf,omitempty"`
 	Switch   string       `json:"switch,omitempty"`
+	// C2CEnabled is the GPU's reported C2C mode, absent if unknown.
+	// It says nothing about the route of an RNIC loopback.
+	C2CEnabled *bool `json:"c2c_enabled,omitempty"`
 }
 
 // RNIC is an RDMA-capable NIC.

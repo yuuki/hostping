@@ -71,7 +71,7 @@ Usage:
   hostpingctl calibrate merge [--out FILE] FILE...
                                     # one file per hardware class (lower quartile)
   hostpingctl topology --sim
-  hostpingctl topology              # discovered PCI graph
+  hostpingctl topology              # discovered RDMA graph, GPU interconnects and CXL memory
   hostpingctl version               # version, commit, zig probe and Go versions
   hostpingctl eq
 `)

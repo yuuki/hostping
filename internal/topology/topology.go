@@ -20,6 +20,9 @@ type Graph struct {
 	// Excluded lists the RDMA devices discovery dropped on --exclude-rnic.
 	// They take no part in the graph.
 	Excluded []model.ExcludedRNIC `json:"excluded,omitempty"`
+	// Inventory only. The RDMA loopback paths do not measure these.
+	GPUPeers  []model.GPUPeer   `json:"gpu_peers,omitempty"`
+	CXLMemory []model.CXLMemory `json:"cxl_memory,omitempty"`
 }
 
 // setRNICPCIeCaps records on every RNIC the capacity of the PCIe hop that

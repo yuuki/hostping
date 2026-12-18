@@ -102,20 +102,7 @@ const dmonTimeout = 5 * time.Second
 // dmon names GPUs by index, so the index → BDF map is read in the same pass.
 // Any failure yields nil: unknown, never 0.
 func nvidiaPCIeByBDF(ctx context.Context, run runner) map[string]float64 {
-	idx, err := run(ctx, "nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader")
-	if err != nil {
-		return nil
-	}
-	bdf := map[string]string{}
-	for _, line := range strings.Split(string(idx), "\n") {
-		i, b, ok := strings.Cut(strings.TrimSpace(line), ",")
-		if !ok {
-			continue
-		}
-		if nb := normalizeBDF(b); nb != "" {
-			bdf[strings.TrimSpace(i)] = nb
-		}
-	}
+	bdf, _ := nvidiaIndex(ctx, run, false)
 	if len(bdf) == 0 {
 		return nil
 	}
