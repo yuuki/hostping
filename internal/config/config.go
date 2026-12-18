@@ -12,6 +12,8 @@ import (
 
 // Thresholds and intervals from NSDI'23 §5 Implementation.
 type Config struct {
+	// CollectiveStress is registered only by hostpingctl diagnose.
+	CollectiveStress bool
 	// ThpLowFraction of RNIC line rate; all RNICs below this (and GPUs idle) → idle engine run.
 	ThpLowFraction float64
 	// PFCHigh is Tx pause duration ratio that immediately starts the engine (0.03 = 30ms/s).
@@ -317,6 +319,12 @@ func (c Config) TelemetryExporters() (prometheusAddr, otlpEndpoint string) {
 		otlpEndpoint = c.OTLPEndpoint
 	}
 	return prometheusAddr, otlpEndpoint
+}
+
+// RegisterDiagnoseFlags keeps maintenance traffic out of the daemon,
+// calibration and every other command.
+func (c *Config) RegisterDiagnoseFlags(fs *flag.FlagSet) {
+	fs.BoolVar(&c.CollectiveStress, "collective-stress", c.CollectiveStress, "run synchronized multi-RNIC loopbacks on a drained, idle host after the solo sweep. Both phases honor --idle-gate-command when set. Try --sim --fault contention:pcie.rnic0")
 }
 
 func (c *Config) RegisterFlags(fs *flag.FlagSet) {

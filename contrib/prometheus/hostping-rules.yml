@@ -24,7 +24,7 @@
 #     its own code. A passive report counts as a run here: it increments the
 #     same counter. One uncorrectable link error is named by two passive
 #     reports one --idle-interval apart, so it is a ticket at the default 5m.
-#   - info: the advisory codes (`path_latency_abnormal`,
+#   - info: the advisory codes (`path_latency_abnormal`, `collective_contention`,
 #     `gpu_mr_registration_slow`, `rnic_pcie_undersized`,
 #     `rnic_lossy_class_discards`) and `unknown`, which never change a path or
 #     link status, with the same persistence.
@@ -72,11 +72,11 @@ groups:
       - alert: HostpingDiagnosis
         expr: |
           (
-            hostping:diagnosis_runs:30m{confidence="high", code!~"rnic_pcie_failure|gpu_pcie_failure|memory_channel_failure|memory_channel_flapping|upi_failure|snc_mesh_failure|cpu_root_port_failure|rnic_connectivity_failure|rnic_intermittent_timeout|path_latency_abnormal|gpu_mr_registration_slow|rnic_pcie_undersized|rnic_lossy_class_discards|unknown"} >= 2
+            hostping:diagnosis_runs:30m{confidence="high", code!~"rnic_pcie_failure|gpu_pcie_failure|memory_channel_failure|memory_channel_flapping|upi_failure|snc_mesh_failure|cpu_root_port_failure|rnic_connectivity_failure|rnic_intermittent_timeout|path_latency_abnormal|collective_contention|gpu_mr_registration_slow|rnic_pcie_undersized|rnic_lossy_class_discards|unknown"} >= 2
           )
           or
           (
-            hostping:diagnosis_runs:30m{confidence="medium", code!~"path_latency_abnormal|gpu_mr_registration_slow|rnic_pcie_undersized|rnic_lossy_class_discards|unknown"} >= 2
+            hostping:diagnosis_runs:30m{confidence="medium", code!~"path_latency_abnormal|collective_contention|gpu_mr_registration_slow|rnic_pcie_undersized|rnic_lossy_class_discards|unknown"} >= 2
           )
         labels:
           severity: warning
@@ -87,7 +87,7 @@ groups:
 
       - alert: HostpingAdvisoryDiagnosis
         expr: |
-          hostping:diagnosis_runs:30m{code=~"path_latency_abnormal|gpu_mr_registration_slow|rnic_pcie_undersized|rnic_lossy_class_discards|unknown"} >= 2
+          hostping:diagnosis_runs:30m{code=~"path_latency_abnormal|collective_contention|gpu_mr_registration_slow|rnic_pcie_undersized|rnic_lossy_class_discards|unknown"} >= 2
         labels:
           severity: info
         annotations:

@@ -78,6 +78,31 @@ such a link has `"trigger":"pcie_link"` and holds only the paths of the RNICs
 it swept. See
 [Passive PCIe link monitoring](design.md#passive-pcie-link-monitoring).
 
+### Collective report
+
+Only `hostpingctl diagnose --collective-stress` adds `collective`. The
+top-level `paths`, `links` and `abnormal_rnics` retain the solo verdicts.
+Each entry in `collective.rounds` lists the communication `distance` and
+the `paths` measured together. Join a path to its solo row by `rnic` and
+`endpoint`.
+
+- `bandwidth_bps` and `small_lat_ns_p50` are the concurrent measurements.
+  `bandwidth_ratio` and `latency_ratio` divide them by the corresponding
+  solo values. A bandwidth ratio of 0.6 means a 40% loss. A latency ratio
+  of 1.5 means a 50% increase.
+- `peer_bandwidth_ratio` and `peer_latency_ratio` are the reference medians
+  when a comparison is possible. `asymmetric: true` adds one advisory
+  `collective_contention` to `causes`. See the [thresholds](design.md#collective-stress).
+- `link_ids` names the path's hops. The round's `shared_links` groups paths
+  by hop `id` for hops with at least two paths, giving the count in `paths`
+  and median ratios. These changes can reflect contention anywhere along
+  those paths. They do not measure hop utilization.
+- `collective.skipped` gives a reason for each solo path without a concurrent
+  measurement. Paths missing from the solo sweep remain in `skipped_endpoints`.
+
+The ratios appear only in JSON. Existing path gauges keep the solo values.
+The diagnosis counter includes the advisory if an exporter is enabled.
+
 ### Drift section
 
 With `--drift-tracking`, the report of every confirmed idle-trigger run of

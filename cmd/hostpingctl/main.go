@@ -34,6 +34,9 @@ func main() {
 	cfg := config.Defaults()
 	fs := flag.NewFlagSet("hostpingctl "+cmd, flag.ExitOnError)
 	cfg.RegisterFlags(fs)
+	if cmd == "diagnose" {
+		cfg.RegisterDiagnoseFlags(fs)
+	}
 	_ = cfg.Parse(fs, os.Args[2:])
 	cfg.Once = true
 	switch cmd {
@@ -63,6 +66,7 @@ func usage() {
 
 Usage:
   hostpingctl diagnose --sim [--fault rnic_pcie:rnic0]
+  hostpingctl diagnose --collective-stress  # drained, idle host only
   hostpingctl diagnose --baseline local_mem=270Gbps,1400ns
   hostpingctl diagnose --baseline-file baselines.json
   hostpingctl diagnose              # live sysfs + ibverbs; fails closed without RNICs

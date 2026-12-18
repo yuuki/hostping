@@ -89,6 +89,11 @@ export fn hostping_loopback(req: *const LoopbackReq, res: *LoopbackRes) i32 {
         res.port_fault = @intFromBool(verbs.lastPortFault());
         return res.rc;
     };
+    storeLoopback(res, out);
+    return abi.OK;
+}
+
+fn storeLoopback(res: *LoopbackRes, out: verbs.LoopResult) void {
     res.small_lat_ns_p50 = out.small_p50;
     res.small_lat_ns_p99 = out.small_p99;
     res.large_lat_ns_p50 = out.large_p50;
@@ -102,6 +107,30 @@ export fn hostping_loopback(req: *const LoopbackReq, res: *LoopbackRes) i32 {
     res.port_num = out.port;
     res.lid = out.lid;
     res.rc = abi.OK;
+}
+
+export fn hostping_collective(reqs: [*]const LoopbackReq, results: [*]LoopbackRes, n: u32) i32 {
+    const limit = @import("collective.zig").max_streams;
+    if (n < 2 or n > limit) return abi.ERR;
+    @memset(std.mem.sliceAsBytes(results[0..n]), 0);
+    for (reqs[0..n], results[0..n]) |*req, *res| {
+        if (req.sim != 0 or req.small_size == 0 or req.small_size >= req.large_size or
+            req.large_size > 16 * 1024 * 1024 or req.iters == 0 or req.iters > 512 or req.timeout_ms == 0)
+        {
+            res.rc = abi.ERR;
+            setErr(&res.err, "invalid collective request");
+            return res.rc;
+        }
+    }
+    var out: [limit]verbs.LoopResult = undefined;
+    var failed: usize = 0;
+    verbs.collectiveVerbs(reqs[0..n], out[0..n], &failed) catch |err| {
+        const res = &results[failed];
+        res.rc = errclass.verbsRC(err);
+        setVerbsErr(&res.err, err);
+        return res.rc;
+    };
+    for (results[0..n], out[0..n]) |*res, value| storeLoopback(res, value);
     return abi.OK;
 }
 

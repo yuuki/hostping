@@ -596,6 +596,7 @@ func TestStringConstants(t *testing.T) {
 		{"CauseUnknown", model.CauseUnknown, "unknown"},
 		{"CauseRNICCrossRailUnreachable", model.CauseRNICCrossRailUnreachable, "rnic_cross_rail_unreachable"},
 		{"CauseSNCMeshFailure", model.CauseSNCMeshFailure, "snc_mesh_failure"},
+		{"CauseCollectiveContention", model.CauseCollectiveContention, "collective_contention"},
 		{"CausePCIeLinkErrors", model.CausePCIeLinkErrors, "pcie_link_errors"},
 
 		{"MutualScopeRail", string(model.MutualScopeRail), "rail"},
@@ -783,6 +784,18 @@ func fullReport() model.Report {
 				{BDF: "0000:39:00.0", Correctable: map[string]uint64{"BadTLP": 410, "Timeout": 3}},
 			},
 		}},
+		Collective: &model.CollectiveSummary{
+			Rounds: []model.CollectiveRound{{
+				Distance: "remote_mem",
+				Paths: []model.CollectivePath{{
+					RNIC: "rnic0", Endpoint: "mem1", LinkIDs: []string{"rp.0", "upi.0"},
+					BandwidthBPS: 80000000000, SmallLatNsP50: 2400,
+					BandwidthRatio: 0.5, LatencyRatio: 2, PeerBandwidthRatio: 0.9, PeerLatencyRatio: 1.1, Asymmetric: true,
+				}},
+				SharedLinks: []model.CollectiveLink{{ID: "upi.0", Paths: 4, BandwidthRatio: 0.9, LatencyRatio: 1.1}},
+			}},
+			Skipped: []model.CollectiveSkip{{RNIC: "rnic1", Endpoint: "gpu1", Reason: "no concurrent peer"}},
+		},
 		Drift: &model.DriftSummary{
 			Stable:         38,
 			Drifted:        1,

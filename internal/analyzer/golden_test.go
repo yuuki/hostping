@@ -51,6 +51,7 @@ type goldenCase struct {
 	// baselineFile is cfg.BaselineFile for the run.
 	baselineFile string
 	hostIdle     bool
+	collective   bool
 }
 
 // goldenCases covers every fault kind ApplyFault accepts, plus the healthy
@@ -62,6 +63,8 @@ var goldenCases = []goldenCase{
 	{name: "healthy_idle", fault: "", mode: model.ModeIdle, cpuHigh: -1, hostIdle: true},
 	{name: "healthy_busy", fault: "busy:rnic0,rnic2", mode: model.ModeBusy, cpuHigh: -1},
 	{name: "healthy_snc_idle", fault: "", mode: model.ModeIdle, snc: true, cpuHigh: -1, hostIdle: true},
+
+	{name: "collective_contention", fault: "contention:pcie.rnic0", mode: model.ModeIdle, cpuHigh: -1, hostIdle: true, collective: true},
 
 	// NSDI'23 Table 2 link failures, idle.
 	{name: "rnic_pcie_idle", fault: "rnic_pcie:rnic0", mode: model.ModeIdle, cpuHigh: -1},
@@ -176,6 +179,11 @@ func runGolden(t *testing.T, tc goldenCase) model.Report {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if tc.collective {
+		if err := e.RunCollective(t.Context(), &rep, req); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return rep
 }
 
@@ -287,7 +295,7 @@ func TestGoldenCoversEveryFaultKind(t *testing.T) {
 	kinds := []string{
 		"rnic_pcie", "gpu_pcie", "mem", "mem_flap", "upi", "mesh", "rp", "acs", "ats",
 		"slow_start", "tx_window", "overload_upi", "overload_mem", "busy", "connect_fail",
-		"drops", "slow_mr", "flap", "tor", "lat", "isolate", "compute_mode", "fast_rp",
+		"drops", "slow_mr", "flap", "tor", "lat", "isolate", "compute_mode", "fast_rp", "contention",
 	}
 	covered := map[string]bool{}
 	for _, tc := range goldenCases {
@@ -310,7 +318,7 @@ func TestGoldenCoversEveryFaultKind(t *testing.T) {
 			"mesh": "0-1", "rp": "rp.0", "ats": "rnic0", "slow_start": "rnic0", "tx_window": "rnic0",
 			"overload_mem": "mem0", "busy": "rnic0", "connect_fail": "rnic0", "drops": "rnic0",
 			"slow_mr": "gpu0", "flap": "rnic0", "lat": "pcie.gpu0", "isolate": "rnic0",
-			"compute_mode": "gpu0", "fast_rp": "rp.0,rp.1",
+			"compute_mode": "gpu0", "fast_rp": "rp.0,rp.1", "contention": "pcie.rnic0",
 		}[k]
 		spec := k
 		if arg != "" {
@@ -463,9 +471,20 @@ func fullReport() model.Report {
 				Uncorrectable: map[string]uint64{"SDES": 1},
 			}},
 		}},
-		// The analyzer never fills this: the daemon adds it to a confirmed
-		// idle-trigger run with --drift-tracking. It is here because the
-		// schema is the whole report.
+		// Maintenance measurements and daemon history are normally
+		// mutually exclusive. This golden covers the whole schema.
+		Collective: &model.CollectiveSummary{
+			Rounds: []model.CollectiveRound{{
+				Distance: "remote_mem",
+				Paths: []model.CollectivePath{{
+					RNIC: "rnic0", Endpoint: "mem1", LinkIDs: []string{"rp.0", "upi.0"},
+					BandwidthBPS: 80000000000, SmallLatNsP50: 2400,
+					BandwidthRatio: 0.5, LatencyRatio: 2, PeerBandwidthRatio: 0.9, PeerLatencyRatio: 1.1, Asymmetric: true,
+				}},
+				SharedLinks: []model.CollectiveLink{{ID: "upi.0", Paths: 4, BandwidthRatio: 0.9, LatencyRatio: 1.1}},
+			}},
+			Skipped: []model.CollectiveSkip{{RNIC: "rnic1", Endpoint: "gpu1", Reason: "no concurrent peer"}},
+		},
 		Drift: &model.DriftSummary{
 			Stable:          37,
 			Drifted:         2,

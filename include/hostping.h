@@ -150,6 +150,13 @@ int hostping_ud_wait(hostping_ud_ep *const *eps, uint32_t n, uint64_t spin_ns, u
 
 const char *hostping_version(void);
 int hostping_loopback(const hostping_loopback_req *req, hostping_loopback_res *res);
+/* One synchronized live loopback round. reqs and results each have n
+ * entries, in matching order. Each request needs explicit sizes, iteration
+ * count and timeout. Setup and teardown are serialized on the calling thread.
+ * On any error discard the round. The failing entry carries rc and err
+ * (entry zero for a round-wide failure). */
+#define HOSTPING_COLLECTIVE_MAX_STREAMS 64
+int hostping_collective(const hostping_loopback_req *reqs, hostping_loopback_res *results, uint32_t n);
 /* Releases the GPU runtime contexts that loopback probes created and no
  * longer use. Call between runs so an idle process holds no GPU context. */
 void hostping_gpu_release(void);

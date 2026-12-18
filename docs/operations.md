@@ -272,6 +272,37 @@ link IDs and `--drop-ignore-rnic` names, without probing. It does not read `--ba
 `diagnose` while the daemon is up puts both runs' probe traffic on the same
 RNICs, and each reads the other's as host load.
 
+## Collective stress on a drained host
+
+Use `hostpingctl diagnose --collective-stress` during maintenance to check for
+paths that slow down only when several RNICs issue WRITEs together. **Drain
+the host and stop the daemon first.** A paused job can look idle. Reserve one
+CPU per active RNIC for polling and allow for simultaneous GPU contexts and
+two registered buffer regions per stream. At the default message size, eight
+streams need 4 MiB of buffer space in addition to QPs and runtime contexts.
+
+```sh
+# Try the comparison without hardware
+hostpingctl diagnose --sim --collective-stress --fault contention:pcie.rnic0
+
+# On a drained host with at least two usable RNICs
+hostpingctl diagnose --collective-stress --report-format=json > stress.json
+jq '.collective.rounds[].paths[] | select(.asymmetric)' stress.json
+jq '.collective.rounds[] | {distance, shared_links}' stress.json
+```
+
+The command checks RNICs, GPUs and CPU load before the solo sweep, again
+before synchronized traffic and after the last round. These checks refresh
+GPU readings even inside `--gpu-util-interval`. If set, `--idle-gate-command`
+must also approve both phases. Busy or unknown idle state, no usable
+multi-RNIC round, failed concurrent probes or excessive start skew cause a
+nonzero exit without a stress report. A workload that starts and stops
+between checks can still distort results.
+
+Check `skipped_endpoints` and `collective.skipped` before interpreting a
+partial mesh. See [how rounds are formed](design.md#collective-stress) and
+[how to investigate a finding](runbook.md#collective_contention).
+
 ## What "unknown" means per data source
 
 A source that cannot be read is unknown, and unknown is never read as healthy
@@ -1211,8 +1242,8 @@ Details:
   a gate is set, and not at all otherwise.
 - Only the scheduled idle run is gated. PFC/drop, `--busy-interval` and
   mutual-probe alarm runs answer a symptom and keep their own rate limits.
-  `hostpingctl diagnose`, `hostpingctl calibrate` and `--once` never run the
-  gate: an operator runs them on a drained host.
+  Of the one-shot commands, only [collective stress](#collective-stress-on-a-drained-host)
+  runs the gate, once before each phase.
 - A skipped run measured nothing, so it does not restart `--busy-interval`.
   A child the gate leaves running when it exits is killed with its process
   group.

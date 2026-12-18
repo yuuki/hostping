@@ -13,6 +13,7 @@ paths and links, and which diagnoses it reports. For running the daemon see
 - [Thresholds](#thresholds)
 - [Triggers](#triggers)
 - [Live runs](#live-runs)
+- [Collective stress](#collective-stress)
 - [Baselines](#baselines)
 - [CPU load on an idle host](#cpu-load-on-an-idle-host)
 - [Bandwidth recheck](#bandwidth-recheck)
@@ -68,6 +69,11 @@ export [poll metrics](metrics.md#metrics) independently of these reports.
 | `--sim` world | Go + Zig | Fig.2 topology and injected faults without RDMA NICs |
 
 ## Known limitations
+
+- [Collective stress](#collective-stress) has not been validated on RDMA
+  hardware. The offered load depends on the CPU, message sizes and RNICs.
+  A clean run cannot establish full bisection bandwidth or rule out a
+  bottleneck in an actual AllReduce or AllToAll.
 
 - The UD mutual-probe transport (`--mutual-transport=ud`) and the scheduled
   mutual probe (`--mutual-interval`) have not been exercised on RDMA hardware.
@@ -239,6 +245,51 @@ The CUDA/HIP runtime keeps a GPU's primary context after its buffer is freed. Ev
 Host DRAM is NUMA-bound with `mbind` before first touch. With `--mem-warmup D`, each memory-endpoint probe then writes both of its buffers from the CPU for `D`, right before the timed iterations and on the same thread. The writes use non-temporal stores, so they reach DRAM instead of staying in the caches.
 
 The option is for hosts whose memory paths read at different levels from one idle run to the next because the memory subsystem idles at a lower operating point (see [Operations](operations.md#hosts-with-dynamic-uncore-or-memory-power-management)). GPU endpoints and `--sim` ignore it, and the time it ran is reported as `verb_ns.mem_warmup`.
+
+## Collective stress
+
+This optional [maintenance run](operations.md#collective-stress-on-a-drained-host)
+extends the idle full mesh. The ordinary sweep, rechecks and mutual probe
+finish first. The sweep provides each path's solo denominator. Only paths
+that answered enter the second phase. A GPU blocked by its current compute
+mode stays out, even if it answered earlier.
+
+Each round covers one communication distance with one stream per participating
+RNIC and at most one per GPU. Remote memory on the same package under SNC
+runs separately from inter-socket memory. In topology order each RNIC picks
+a remaining endpoint, preferring the least used destination root port or
+memory node in this round. Several streams may target the same memory node.
+Unpaired paths are skipped. Fig. 2 covers all 40 paths in ten rounds of
+four streams, including two rounds of GPUs on the RNICs' own switches.
+
+The live probe prepares independent QP pairs, completion queues and memory
+regions serially. Each poller completes any memory warm-up before the start
+barrier. Pollers time the same `--iters` small/large WRITE pairs and derive
+bandwidth the same way as the solo sweep. Faster streams keep sending
+unrecorded pairs until the last stream finishes. A live round accepts 2–64
+streams. It fails if any stream fails or if the last poller starts at or
+after the midpoint of any sampling window. The solo probe learns the
+InfiniBand addressing mode. Retrying a late failure on one stream would
+invalidate the comparison. Cancellation takes effect between rounds.
+
+The [report](metrics.md#collective-report) divides each concurrent reading
+by its solo reading. For a verdict, paths must have met their solo bandwidth
+baseline without a recheck and have no abnormal solo latency. The reference
+is the median ratio of the other eligible paths in that round with the same
+learned class, RNIC line rate, RNIC PCIe capacity and number of streams to
+their endpoint. Without a peer, only the measurements are reported.
+
+A bandwidth ratio must fall more than `--abnormal-th` below both 1 and the
+peer median. A latency ratio must rise more than that fraction above both
+and exceed the larger reference by at least `--latency-floor` in nanoseconds
+at the path's solo latency. Either change yields `collective_contention`.
+The stress flag requires a threshold strictly between 0 and 1 and
+`--small-msg` smaller than `--large-msg`.
+
+For simulation, `--fault contention:LINK` halves bandwidth and adds 1 µs to
+paths crossing that link only in the concurrent phase. Use `pcie.rnic0` for
+one slow rail or `upi.0` for a loss common to every inter-socket path on
+Fig. 2.
 
 ## Baselines
 

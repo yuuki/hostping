@@ -8,6 +8,16 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Added
+
+- `hostpingctl diagnose --collective-stress` compares solo and synchronized
+  multi-RNIC loopbacks on a drained host. The optional `collective` report
+  section gives per-path and shared-link ratios. The new advisory code
+  `collective_contention` flags asymmetric losses. Try
+  `--sim --fault contention:pcie.rnic0` with the flag. The probe library
+  adds `hostping_collective` to the C ABI. Install the CLI and library
+  together. Live stress measurements still need RDMA hardware validation.
+
 ## [0.2.7] - 2026-12-16
 
 ### Added

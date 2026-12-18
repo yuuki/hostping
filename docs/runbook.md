@@ -33,7 +33,8 @@ text says so.
   [`tor_switch_anomaly`](#tor_switch_anomaly),
   [`rnic_cross_rail_unreachable`](#rnic_cross_rail_unreachable),
   [`rnic_packet_drops`](#rnic_packet_drops)
-- Advisory: [`path_latency_abnormal`](#path_latency_abnormal),
+- Advisory: [`collective_contention`](#collective_contention),
+  [`path_latency_abnormal`](#path_latency_abnormal),
   [`gpu_mr_registration_slow`](#gpu_mr_registration_slow),
   [`rnic_pcie_undersized`](#rnic_pcie_undersized),
   [`rnic_lossy_class_discards`](#rnic_lossy_class_discards),
@@ -184,7 +185,7 @@ code in at least two separate engine runs within 30 minutes
 | --- | --- | --- |
 | `HostpingHardwareFault` | critical (page) | At confidence `high`: `rnic_pcie_failure`, `gpu_pcie_failure`, `memory_channel_failure`, `memory_channel_flapping`, `upi_failure`, `snc_mesh_failure`, `cpu_root_port_failure`, `rnic_connectivity_failure`, `rnic_intermittent_timeout` |
 | `HostpingDiagnosis` | warning (ticket) | Every other code at `high` (`acs_enabled`, `ats_disabled`, `rnic_packet_drops`, `rnic_tx_window`, `overloaded_*`), and every non-advisory code at `medium` (including `tor_switch_anomaly`, `rnic_cross_rail_unreachable` and `pcie_link_errors`) |
-| `HostpingAdvisoryDiagnosis` | info | `path_latency_abnormal`, `gpu_mr_registration_slow`, `rnic_pcie_undersized`, `rnic_lossy_class_discards`, `unknown`, at any confidence |
+| `HostpingAdvisoryDiagnosis` | info | `collective_contention`, `path_latency_abnormal`, `gpu_mr_registration_slow`, `rnic_pcie_undersized`, `rnic_lossy_class_discards`, `unknown`, at any confidence |
 | none | | `rnic_cross_rail_unreachable` at `low` |
 
 `HostpingPathDrift` (info) is not a diagnosis alert. It is built on the
@@ -991,6 +992,19 @@ That is why this code tickets and does not page.
 
 Advisory codes change no path or link status and do not feed Algorithm 1. The
 shipped rules raise them as `info`.
+
+### `collective_contention`
+
+Only [collective stress](operations.md#collective-stress-on-a-drained-host)
+reports this advisory. A path lost more bandwidth or gained more latency
+than its peers under synchronized load. Confidence is `medium`. The report
+identifies the affected path. Several components on it may share that load.
+
+Repeat on a drained host with sufficient polling CPUs. Compare the affected
+paths' `link_ids` across rounds and check `shared_links` for a common switch,
+root port or inter-socket bus. Check the solo verdicts and the same layout
+on a healthy host before attributing a hardware fault. Normal oversubscription,
+unequal routing and CPU scheduling can all affect these ratios.
 
 ### `path_latency_abnormal`
 

@@ -1,0 +1,1 @@
+collective-stress | false | run synchronized multi-RNIC loopbacks on a drained, idle host after the solo sweep. Both phases honor --idle-gate-command when set. Try --sim --fault contention:pcie.rnic0

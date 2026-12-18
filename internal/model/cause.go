@@ -86,3 +86,7 @@ const CausePCIeLinkErrors = "pcie_link_errors"
 // No inter-socket bus is involved, so it is never upi_failure. It is judged by
 // the upi_failure rules.
 const CauseSNCMeshFailure = "snc_mesh_failure"
+
+// CauseCollectiveContention is an advisory about asymmetric degradation
+// under synchronized load. It does not attribute a failure to a link.
+const CauseCollectiveContention = "collective_contention"

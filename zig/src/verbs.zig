@@ -6,6 +6,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const udtag = @import("udtag.zig");
+const abi = @import("abi.zig");
 const types = @import("verbs_types.zig");
 
 const impl = if (builtin.os.tag == .linux)
@@ -15,6 +16,7 @@ else
 
 pub const LoopResult = types.LoopResult;
 pub const MutualResult = types.MutualResult;
+pub const collectiveVerbs = impl.collectiveVerbs;
 pub const loopbackVerbs = impl.loopbackVerbs;
 pub const mutualVerbsRc = impl.mutualVerbsRc;
 pub const mutualVerbsUd = impl.mutualVerbsUd;
@@ -75,6 +77,7 @@ fn expectFn(comptime Impl: type, comptime name: []const u8, comptime params: []c
 fn verifyImpl(comptime Impl: type) void {
     const str = []const u8;
     const Ep = Impl.UdEp;
+    expectFn(Impl, "collectiveVerbs", &.{ []const abi.LoopbackReq, []types.LoopResult, *usize }, void);
     expectFn(Impl, "loopbackVerbs", &.{ str, i32, i32, str, u32, u32, u32, u32, u64 }, types.LoopResult);
     expectFn(Impl, "mutualVerbsRc", &.{ str, str, u32, u32, u32 }, types.MutualResult);
     expectFn(Impl, "mutualVerbsUd", &.{ str, str, u32, u32, u32 }, types.MutualResult);
