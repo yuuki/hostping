@@ -102,3 +102,30 @@ func TestCollectiveSharedLinkCountsDistinctPaths(t *testing.T) {
 		t.Fatalf("duplicated link: %+v, err=%v", r, err)
 	}
 }
+
+func TestCollectiveInterleavedPeerGroups(t *testing.T) {
+	g := topology.Fig2()
+	var solo []model.PathMeasurement
+	for i, n := range g.RNICs {
+		solo = append(solo, model.PathMeasurement{
+			RNIC: n.ID, Endpoint: g.Endpoints[2*i].ID, Status: model.PathNormal,
+			BaselineClass: []string{"a", "b"}[i%2], BandwidthBPS: 100, SmallLatNsP50: 1000,
+		})
+	}
+	loaded := slices.Clone(solo)
+	loaded[0].BandwidthBPS, loaded[1].BandwidthBPS = 40, 30
+	loaded[3].BandwidthBPS = 50
+	round, causes, err := analyzer.CollectiveRound(g, config.Defaults(), solo, loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []float64{1, .5, .4, .3} {
+		if got := round.Paths[i].PeerBandwidthRatio; got != want {
+			t.Errorf("path %d: peer bandwidth ratio %v, want %v", i, got, want)
+		}
+	}
+	if len(causes) != 2 || !slices.Equal(causes[0].RNICs, []string{solo[0].RNIC}) ||
+		!slices.Equal(causes[1].RNICs, []string{solo[1].RNIC}) {
+		t.Fatalf("want the first two paths in input order, got %+v", causes)
+	}
+}

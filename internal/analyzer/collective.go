@@ -17,67 +17,22 @@ func CollectiveRound(g topology.Graph, cfg config.Config, solo, loaded []model.P
 	if len(solo) < 2 || len(solo) != len(loaded) {
 		return round, nil, fmt.Errorf("incomplete collective round: %d solo, %d concurrent", len(solo), len(loaded))
 	}
-	byLink := map[string][]model.CollectivePath{}
-	fanIn := map[string]int{}
 	for i, m := range solo {
-		c := loaded[i]
-		p, ok := g.Path(m.RNIC, m.Endpoint)
-		if !ok || c.RNIC != m.RNIC || c.Endpoint != m.Endpoint || (i > 0 && p.Distance.Key() != round.Distance) {
-			return round, nil, fmt.Errorf("mismatched collective path %s->%s", c.RNIC, c.Endpoint)
-		}
-		if c.Addressing != m.Addressing {
-			return round, nil, fmt.Errorf("collective addressing changed for %s->%s: solo %+v, concurrent %+v", m.RNIC, m.Endpoint, m.Addressing, c.Addressing)
-		}
-		if m.BandwidthBPS == 0 || m.SmallLatNsP50 == 0 || c.BandwidthBPS == 0 || c.SmallLatNsP50 == 0 {
-			return round, nil, fmt.Errorf("unusable collective reading %s->%s", m.RNIC, m.Endpoint)
-		}
-		round.Distance = p.Distance.Key()
-		row := model.CollectivePath{
-			RNIC: m.RNIC, Endpoint: m.Endpoint,
-			BandwidthBPS: c.BandwidthBPS, SmallLatNsP50: c.SmallLatNsP50,
-			BandwidthRatio: float64(c.BandwidthBPS) / float64(m.BandwidthBPS),
-			LatencyRatio:   float64(c.SmallLatNsP50) / float64(m.SmallLatNsP50),
-		}
-		// Count a hop only once per distinct path, including routes
-		// supplied by a topology file that lists the same hop twice.
-		for _, id := range p.LinkIDs {
-			if !slices.Contains(row.LinkIDs, id) {
-				row.LinkIDs = append(row.LinkIDs, id)
-			}
-		}
-		round.Paths = append(round.Paths, row)
-		fanIn[m.Endpoint]++
-		for _, id := range row.LinkIDs {
-			byLink[id] = append(byLink[id], row)
+		if err := appendCollectivePath(&round, g, m, loaded[i]); err != nil {
+			return round, nil, err
 		}
 	}
-	for _, l := range g.Links {
-		if paths := byLink[l.ID]; len(paths) >= 2 {
-			bw, lat := collectiveMedians(paths)
-			round.SharedLinks = append(round.SharedLinks, model.CollectiveLink{
-				ID: l.ID, Paths: len(paths), BandwidthRatio: bw, LatencyRatio: lat,
-			})
-		}
-	}
+	round.SharedLinks = sharedCollectiveLinks(g, round.Paths)
+	groups := collectiveGroups(g, solo)
 	var causes []model.RootCause
+	// Report causes in input order, even when peer groups are interleaved.
 	for i, m := range solo {
-		if !soloPassed(m) {
-			continue
-		}
-		n, _ := g.RNIC(m.RNIC)
-		var peers []model.CollectivePath
-		for j, other := range solo {
-			peer, _ := g.RNIC(other.RNIC)
-			if i != j && soloPassed(other) && other.BaselineClass == m.BaselineClass &&
-				peer.LineRate == n.LineRate && peer.PCIeCapBPS == n.PCIeCapBPS && fanIn[other.Endpoint] == fanIn[m.Endpoint] {
-				peers = append(peers, round.Paths[j])
-			}
-		}
-		if len(peers) == 0 {
+		group := groups[i]
+		if len(group) < 2 {
 			continue
 		}
 		row := &round.Paths[i]
-		bw, lat := collectiveMedians(peers)
+		bw, lat := collectiveMedians(round.Paths, group, i)
 		row.PeerBandwidthRatio, row.PeerLatencyRatio = bw, lat
 		// Require a real change from solo as well as a gap to the other
 		// streams. A peer that sped up cannot make an unchanged path slow.
@@ -92,11 +47,89 @@ func CollectiveRound(g topology.Graph, cfg config.Config, solo, loaded []model.P
 				Summary: "path degraded disproportionately under concurrent loopback load",
 				RNICs:   []string{m.RNIC}, Endpoints: []string{m.Endpoint},
 				Evidence: fmt.Sprintf("%s->%s (%s) concurrent/solo bandwidth %.3f, latency %.3f, peer medians %.3f and %.3f across %d other RNICs",
-					m.RNIC, m.Endpoint, round.Distance, row.BandwidthRatio, row.LatencyRatio, bw, lat, len(peers)),
+					m.RNIC, m.Endpoint, round.Distance, row.BandwidthRatio, row.LatencyRatio, bw, lat, len(group)-1),
 			})
 		}
 	}
 	return round, causes, nil
+}
+
+func appendCollectivePath(round *model.CollectiveRound, g topology.Graph, m, c model.PathMeasurement) error {
+	p, ok := g.Path(m.RNIC, m.Endpoint)
+	if !ok || c.RNIC != m.RNIC || c.Endpoint != m.Endpoint || (len(round.Paths) > 0 && p.Distance.Key() != round.Distance) {
+		return fmt.Errorf("mismatched collective path %s->%s", c.RNIC, c.Endpoint)
+	}
+	if c.Addressing != m.Addressing {
+		return fmt.Errorf("collective addressing changed for %s->%s: solo %+v, concurrent %+v", m.RNIC, m.Endpoint, m.Addressing, c.Addressing)
+	}
+	if m.BandwidthBPS == 0 || m.SmallLatNsP50 == 0 || c.BandwidthBPS == 0 || c.SmallLatNsP50 == 0 {
+		return fmt.Errorf("unusable collective reading %s->%s", m.RNIC, m.Endpoint)
+	}
+	round.Distance = p.Distance.Key()
+	row := model.CollectivePath{
+		RNIC: m.RNIC, Endpoint: m.Endpoint,
+		BandwidthBPS: c.BandwidthBPS, SmallLatNsP50: c.SmallLatNsP50,
+		BandwidthRatio: float64(c.BandwidthBPS) / float64(m.BandwidthBPS),
+		LatencyRatio:   float64(c.SmallLatNsP50) / float64(m.SmallLatNsP50),
+	}
+	// Count a hop only once per distinct path, including routes
+	// supplied by a topology file that lists the same hop twice.
+	for _, id := range p.LinkIDs {
+		if !slices.Contains(row.LinkIDs, id) {
+			row.LinkIDs = append(row.LinkIDs, id)
+		}
+	}
+	round.Paths = append(round.Paths, row)
+	return nil
+}
+
+func sharedCollectiveLinks(g topology.Graph, rows []model.CollectivePath) []model.CollectiveLink {
+	byLink := map[string][]int{}
+	for i, row := range rows {
+		for _, id := range row.LinkIDs {
+			byLink[id] = append(byLink[id], i)
+		}
+	}
+	var links []model.CollectiveLink
+	for _, l := range g.Links {
+		if paths := byLink[l.ID]; len(paths) >= 2 {
+			bw, lat := collectiveMedians(rows, paths, -1)
+			links = append(links, model.CollectiveLink{
+				ID: l.ID, Paths: len(paths), BandwidthRatio: bw, LatencyRatio: lat,
+			})
+		}
+	}
+	return links
+}
+
+// collectiveGroups returns the comparable solo paths for each row, including
+// itself. All streams contribute to endpoint load, even those without a verdict.
+func collectiveGroups(g topology.Graph, solo []model.PathMeasurement) [][]int {
+	fanIn := map[string]int{}
+	for _, m := range solo {
+		fanIn[m.Endpoint]++
+	}
+	type peerClass struct {
+		baseline          string
+		lineRate, pcieCap uint64
+		fanIn             int
+	}
+	classes := map[peerClass][]int{}
+	for i, m := range solo {
+		if !soloPassed(m) {
+			continue
+		}
+		n, _ := g.RNIC(m.RNIC)
+		key := peerClass{m.BaselineClass, n.LineRate, n.PCIeCapBPS, fanIn[m.Endpoint]}
+		classes[key] = append(classes[key], i)
+	}
+	groups := make([][]int, len(solo))
+	for _, indices := range classes {
+		for _, i := range indices {
+			groups[i] = indices
+		}
+	}
+	return groups
 }
 
 // A cross-root GPU can meet its solo baseline without proving all its hops
@@ -107,9 +140,16 @@ func soloPassed(m model.PathMeasurement) bool {
 		(m.Status == model.PathNormal || m.UncertainReason == model.UncertainNonAffinitive || m.UncertainReason == model.UncertainBelowCeiling)
 }
 
-func collectiveMedians(rows []model.CollectivePath) (float64, float64) {
-	var bw, lat []float64
-	for _, row := range rows {
+// For a path verdict exclude the path itself. A shared link uses all its
+// paths (exclude = -1). Both callers require at least one remaining row.
+func collectiveMedians(rows []model.CollectivePath, indices []int, exclude int) (float64, float64) {
+	bw := make([]float64, 0, len(indices))
+	lat := make([]float64, 0, len(indices))
+	for _, i := range indices {
+		if i == exclude {
+			continue
+		}
+		row := &rows[i]
 		bw = append(bw, row.BandwidthRatio)
 		lat = append(lat, row.LatencyRatio)
 	}

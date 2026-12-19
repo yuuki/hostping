@@ -130,35 +130,43 @@ func (r run) classifyLatency(ms []model.PathMeasurement, classes map[string]path
 	}
 
 	for c, idx := range byClass {
-		user := refOf[c]
-		for _, i := range idx {
-			m := &out[i]
-			ref, reason := user, model.LatencyByBaseline
-			if ref == 0 {
-				sib := make([]uint64, 0, len(idx)-1)
-				for _, j := range idx {
-					if j != i {
-						sib = append(sib, out[j].SmallLatNsP50)
-					}
-				}
-				if len(sib) < latencyMinSiblings {
-					m.LatencyReason = model.LatencyFewSiblings
-					continue
-				}
-				ref, reason = medianU64(sib), model.LatencyBySiblings
-			}
-			m.LatencyRefNs, m.LatencyReason = ref, reason
-			m.LatencyStatus = model.LatencyNormal
-			abn := latencyHigh(m.SmallLatNsP50, ref, r.cfg.AbnormalTh)
-			if reason == model.LatencyBySiblings {
-				abn = siblingLatencyHigh(m.SmallLatNsP50, ref, r.cfg)
-			}
-			if abn {
-				m.LatencyStatus = model.LatencyAbnormal
-			}
-		}
+		r.classifyLatencyGroup(out, idx, refOf[c])
 	}
 	return out
+}
+
+// A configured reference takes precedence even in a class with no siblings.
+// Only a reference inferred from siblings needs the absolute latency floor.
+func (r run) classifyLatencyGroup(ms []model.PathMeasurement, idx []int, baseline uint64) {
+	for _, i := range idx {
+		m := &ms[i]
+		var high bool
+		switch {
+		case baseline != 0:
+			m.LatencyRefNs, m.LatencyReason = baseline, model.LatencyByBaseline
+			high = latencyHigh(m.SmallLatNsP50, baseline, r.cfg.AbnormalTh)
+		case len(idx)-1 < latencyMinSiblings:
+			m.LatencyReason = model.LatencyFewSiblings
+			continue
+		default:
+			m.LatencyRefNs, m.LatencyReason = siblingLatencyMedian(ms, idx, i), model.LatencyBySiblings
+			high = siblingLatencyHigh(m.SmallLatNsP50, m.LatencyRefNs, r.cfg)
+		}
+		m.LatencyStatus = model.LatencyNormal
+		if high {
+			m.LatencyStatus = model.LatencyAbnormal
+		}
+	}
+}
+
+func siblingLatencyMedian(ms []model.PathMeasurement, idx []int, self int) uint64 {
+	siblings := make([]uint64, 0, len(idx)-1)
+	for _, j := range idx {
+		if j != self {
+			siblings = append(siblings, ms[j].SmallLatNsP50)
+		}
+	}
+	return medianU64(siblings)
 }
 
 // latClass is a path's latency class: its distance, narrowed to the learned
