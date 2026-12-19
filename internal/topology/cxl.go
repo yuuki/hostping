@@ -11,6 +11,12 @@ import (
 	"github.com/yuuki/hostping/internal/sysfs"
 )
 
+func isCXLMemdev(name string) bool {
+	id, ok := strings.CutPrefix(name, "mem")
+	_, err := strconv.ParseUint(id, 10, 32)
+	return ok && err == nil
+}
+
 // A CXL memdev's numa_node describes the proximity of its host PCI
 // device, not the node serving its memory. Follow the PCI parent for
 // attachment and leave the association with system RAM unknown.
@@ -19,11 +25,7 @@ func discoverCXL(sysroot string) []model.CXLMemory {
 	entries, _ := os.ReadDir(dir)
 	var out []model.CXLMemory
 	for _, e := range entries {
-		id, ok := strings.CutPrefix(e.Name(), "mem")
-		if !ok {
-			continue
-		}
-		if _, err := strconv.ParseUint(id, 10, 32); err != nil {
+		if !isCXLMemdev(e.Name()) {
 			continue
 		}
 		dev, err := filepath.EvalSymlinks(filepath.Join(dir, e.Name()))
@@ -34,6 +36,12 @@ func discoverCXL(sysroot string) []model.CXLMemory {
 			Device:    e.Name(),
 			RAMBytes:  cxlSize(filepath.Join(dev, "ram/size")),
 			PMEMBytes: cxlSize(filepath.Join(dev, "pmem/size")),
+		}
+		// Linux 6.18 can expose the uninitialized first partition
+		// while media is unavailable. Its inclusive range [0, 0]
+		// reads as one byte. Neither partition size is known yet.
+		if m.RAMBytes != nil && *m.RAMBytes == 1 {
+			m.RAMBytes, m.PMEMBytes = nil, nil
 		}
 		if bdf := filepath.Base(filepath.Dir(dev)); pci.IsBDF(bdf) {
 			m.PCIeBDF = bdf

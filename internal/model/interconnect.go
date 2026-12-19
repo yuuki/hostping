@@ -15,7 +15,7 @@ const (
 )
 
 // CXLMemory describes a Linux CXL memory device. Its partitions need not
-// be online as system RAM. A nil size is unreadable, a zero size is known.
+// be online as system RAM. A nil size is unknown. Zero is a reported size.
 type CXLMemory struct {
 	Device    string  `json:"device"` // memN on the CXL bus, independent of endpoint memN
 	PCIeBDF   string  `json:"pcie_bdf,omitempty"`

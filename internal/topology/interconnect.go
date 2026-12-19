@@ -43,11 +43,30 @@ func (g *Graph) DiscoverInterconnects(sysroot string, readNVIDIA func([]model.En
 	}
 }
 
-// KFD node numbers and GPU indices are independent. Resolve each GPU's
-// render node back to its PCI function. Do not merge multiple partitions
-// of a GPU into one peer with the union of their links.
+// Removing a GPU renumbers KFD nodes and their io_links. Only join the
+// two reads if the kernel reports the same generation around both.
 func xgmiPeers(sysroot string, gpus []model.Endpoint) []model.GPUPeer {
-	dir := filepath.Join(sysroot, "class/kfd/kfd/topology/nodes")
+	dir := filepath.Join(sysroot, "class/kfd/kfd/topology")
+	return kfdSnapshot(filepath.Join(dir, "generation_id"), func() []model.GPUPeer {
+		return scanXGMI(sysroot, filepath.Join(dir, "nodes"), gpus)
+	})
+}
+
+func kfdSnapshot(generation string, scan func() []model.GPUPeer) []model.GPUPeer {
+	before, ok := sysfs.ReadUint64OK(generation)
+	if !ok {
+		return nil
+	}
+	peers := scan()
+	if after, ok := sysfs.ReadUint64OK(generation); !ok || after != before {
+		return nil
+	}
+	return peers
+}
+
+// KFD node numbers and GPU indices are independent. Resolve each GPU's
+// render node back to its PCI function.
+func scanXGMI(sysroot, dir string, gpus []model.Endpoint) []model.GPUPeer {
 	entries, _ := os.ReadDir(dir)
 	node := map[string]string{} // BDF → KFD node
 	for _, e := range entries {
@@ -69,7 +88,7 @@ func xgmiPeers(sysroot string, gpus []model.Endpoint) []model.GPUPeer {
 
 	links := map[string]map[string]bool{}
 	for _, gpu := range gpus {
-		if id := node[gpu.PCIeBDF]; id != "" {
+		if id := node[gpu.PCIeBDF]; id != "" && wholeGPU(sysroot, gpu.PCIeBDF) {
 			links[id] = xgmiTargets(dir, id)
 		}
 	}
@@ -83,6 +102,18 @@ func xgmiPeers(sysroot string, gpus []model.Endpoint) []model.GPUPeer {
 		}
 	}
 	return out
+}
+
+// Only XCP partition 0 uses the GPU's PCI device. Other partitions
+// have platform devices, so a unique BDF alone cannot establish that
+// the KFD node represents the entire GPU. Drivers without partition
+// support omit this file. An unreadable or unknown mode is inconclusive.
+func wholeGPU(sysroot, bdf string) bool {
+	mode, err := os.ReadFile(filepath.Join(sysroot, "bus/pci/devices", bdf, "current_compute_partition"))
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	return strings.TrimSpace(string(mode)) == "SPX"
 }
 
 func xgmiTargets(dir, id string) map[string]bool {

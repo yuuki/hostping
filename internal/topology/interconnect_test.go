@@ -74,6 +74,11 @@ func TestInterconnectInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range []string{`"gpu_peers":`, `"cxl_memory":`, `"c2c_enabled":false`} {
+		if !strings.Contains(string(data), key) {
+			t.Fatalf("missing %s in %s", key, data)
+		}
+	}
 	loaded, err := LoadFile(writeGraph(t, string(data)))
 	if err != nil || !reflect.DeepEqual(loaded, g) {
 		t.Fatalf("inventory did not round-trip: %v, %s", err, data)
@@ -93,9 +98,26 @@ func TestInterconnectInventory(t *testing.T) {
 	}
 }
 
+func TestCXLPartitionSizes(t *testing.T) {
+	root := t.TempDir()
+	dev := root + "/bus/cxl/devices/mem0"
+	mustWrite(t, dev+"/ram/size", "0x1\n")
+	mustWrite(t, dev+"/pmem/size", "0\n")
+	if got := discoverCXL(root); len(got) != 1 || got[0] != (model.CXLMemory{Device: "mem0"}) {
+		t.Fatalf("uninitialized partitions: %+v", got)
+	}
+	mustWrite(t, dev+"/ram/size", "0\n")
+	mustWrite(t, dev+"/pmem/size", "68719476736\n")
+	want := []model.CXLMemory{{Device: "mem0", RAMBytes: new(uint64(0)), PMEMBytes: new(uint64(64 << 30))}}
+	if got := discoverCXL(root); !reflect.DeepEqual(got, want) {
+		t.Fatalf("persistent-only device: %+v", got)
+	}
+}
+
 func TestXGMIPeers(t *testing.T) {
 	root := mkRootPortTree(t, []int{0, 0, 0})
 	nodes := root + "/class/kfd/kfd/topology/nodes/"
+	mustWrite(t, root+"/class/kfd/kfd/topology/generation_id", "0\n")
 	// Hostping GPUs 0 and 2 map to KFD nodes 7 and 3. GPU 1 is NVIDIA.
 	for _, gpu := range []struct{ bdf, node, minor string }{
 		{"0000:31:00.1", "7", "129"}, {"0000:51:00.1", "3", "128"},
@@ -131,7 +153,39 @@ func TestXGMIPeers(t *testing.T) {
 	}
 	mustWrite(t, nodes+"3/io_links/1/properties", "node_from 3\nnode_to 7\ntype 11\nflags 3\n")
 	check(model.GPUPeer{Source: "gpu0", Target: "gpu2", Kind: model.PeerXGMI})
+	// Only partition 0 keeps the PCI parent. A separate DRM minor for
+	// the other partition would escape duplicate-BDF detection.
+	partition := root + "/bus/pci/devices/0000:31:00.1/current_compute_partition"
 	mustWrite(t, nodes+"8/gpu_id", "124\n")
+	mustWrite(t, nodes+"8/properties", "drm_render_minor 130\n")
+	platform := root + "/devices/platform/amdgpu_xcp_0"
+	mustWrite(t, platform+"/uevent", "")
+	linkDevice(t, root+"/class/drm/renderD130/device", platform)
+	for _, mode := range []string{"DPX", "TPX", "QPX", "CPX", "UNKNOWN", ""} {
+		mustWrite(t, partition, mode+"\n")
+		check()
+	}
+	mustWrite(t, partition, "SPX\n")
+	check(model.GPUPeer{Source: "gpu0", Target: "gpu2", Kind: model.PeerXGMI})
+	// Also reject an actual duplicate mapping.
 	mustWrite(t, nodes+"8/properties", "drm_render_minor 129\n")
 	check()
+}
+
+func TestKFDSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "generation_id")
+	peers := []model.GPUPeer{{Source: "gpu0", Target: "gpu1", Kind: model.PeerXGMI}}
+	if got := kfdSnapshot(path, func() []model.GPUPeer { return peers }); len(got) != 0 {
+		t.Fatalf("accepted snapshot without a generation: %+v", got)
+	}
+	for _, after := range []string{"8", "unavailable"} {
+		mustWrite(t, path, "7")
+		got := kfdSnapshot(path, func() []model.GPUPeer {
+			mustWrite(t, path, after)
+			return peers
+		})
+		if len(got) != 0 {
+			t.Fatalf("generation 7 to %q: got %+v", after, got)
+		}
+	}
 }
