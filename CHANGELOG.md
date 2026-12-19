@@ -8,6 +8,17 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Added
+
+- On a live host, `hostpingctl topology` lists [GPU interconnects and CXL
+  memory](docs/design.md#gpu-interconnects-and-cxl-memory) where available.
+  The optional `gpu_peers` and `cxl_memory` arrays and GPU
+  `c2c_enabled` field describe NVLink and XGMI connections, CXL memory
+  devices and C2C mode. Discovery omits uncertain GPU connections and
+  uninitialized CXL partition sizes. `--topology-file` validates the new
+  fields when present. Probes and diagnoses are unchanged. The new discovery
+  sources have been tested with fixtures only.
+
 ## [0.2.7] - 2026-12-18
 
 ### Added
