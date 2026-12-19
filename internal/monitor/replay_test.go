@@ -47,16 +47,17 @@ func TestReplaySamples(t *testing.T) {
 			return []byte(`{"0001:3a:00.0":` + tc.row + `}`), nil
 		}
 		calls := 0
-		w.Sample(t.Context(), func(_ context.Context, link string, d *int) {
+		w.Schedule(t.Context(), func(_ context.Context, link string, d *int) {
 			calls++
 			got := unknown
 			if d != nil {
 				got = *d
 			}
 			if link != "pcie.gpu3" || got != tc.want {
-				t.Fatalf("%s: %s delta %d, want %d", tc.row, link, got, tc.want)
+				t.Errorf("%s: %s delta %d, want %d", tc.row, link, got, tc.want)
 			}
 		})
+		w.Wait()
 		if calls != 1 {
 			t.Fatalf("got %d records, want one", calls)
 		}
@@ -71,11 +72,12 @@ func TestReplayAmbiguousUUID(t *testing.T) {
 	w.run = func(context.Context, string, ...string) ([]byte, error) {
 		return []byte(`{"0000:00:00.0":{"UUID":"A","Count":9},"0000:01:00.0":{"UUID":"A","Count":8}}`), nil
 	}
-	w.Sample(t.Context(), func(_ context.Context, _ string, d *int) {
+	w.Schedule(t.Context(), func(_ context.Context, _ string, d *int) {
 		if d != nil {
-			t.Fatal("ambiguous delta")
+			t.Error("ambiguous delta")
 		}
 	})
+	w.Wait()
 	if len(w.previous) != 0 {
 		t.Fatal("kept an ambiguous baseline")
 	}
@@ -97,5 +99,42 @@ func TestReplayLateChild(t *testing.T) {
 	}
 	if _, err := w.read(t.Context()); err == nil || err.Error() != "previous NVML helper still exiting" {
 		t.Fatalf("started another helper: %v", err)
+	}
+}
+
+func TestReplayOverlapBreaksBaseline(t *testing.T) {
+	w := NewReplayWatch([]model.Endpoint{{ID: "gpu0", Kind: model.EndpointGPU, PCIeBDF: "0000:00:00.0"}}, t.Logf)
+	var got []int
+	record := func(_ context.Context, _ string, d *int) {
+		if d == nil {
+			got = append(got, -1)
+		} else {
+			got = append(got, *d)
+		}
+	}
+	sample := func(n string) {
+		w.run = func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(`{"0000:00:00.0":{"UUID":"A","Count":` + n + `}}`), nil
+		}
+		w.Schedule(t.Context(), record)
+		w.Wait()
+	}
+	sample("1")
+	release := make(chan struct{})
+	started := make(chan struct{})
+	w.run = func(context.Context, string, ...string) ([]byte, error) {
+		close(started)
+		<-release
+		return []byte(`{"0000:00:00.0":{"UUID":"A","Count":5}}`), nil
+	}
+	w.Schedule(t.Context(), record)
+	<-started
+	w.Schedule(t.Context(), record)
+	close(release)
+	w.Wait()
+	sample("7")
+	sample("9")
+	if !slices.Equal(got, []int{-1, -1, -1, 2}) {
+		t.Fatalf("unexpected replay deltas %v", got)
 	}
 }

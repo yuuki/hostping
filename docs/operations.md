@@ -1527,8 +1527,9 @@ increase(hostping_pcie_link_errors_total{severity="uncorrectable"}[1d]) > 0
 
 For direct GPU replays, add `--pcie-replay --pcie-interval 10s` to a live
 Linux daemon with a [supported NVIDIA driver](design.md#nvidia-gpu-replays).
-This launches one NVML child per sample and can wake suspended GPUs or
-delay a poll by up to two seconds. Missing NVML, denied access and
+This can wake suspended GPUs. One background child queries all GPUs with
+a two-second deadline. The replay gauges reflect the last completed batch.
+Overlapping samples invalidate the reading and require a new baseline. Missing NVML, denied access and
 unsupported GPUs are logged. AER remains enabled. Plot these queries on
 the same instance and link, keeping the two counts separate.
 

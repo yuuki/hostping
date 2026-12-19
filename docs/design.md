@@ -670,7 +670,11 @@ and each UUID must appear once. A new UUID at the same address, a decrease
 a baseline. A reset followed by enough increments to exceed the previous
 value between polls cannot be detected. No count is extrapolated.
 
-One child process handles all GPUs with a shared two-second deadline.
+A background worker queries all GPUs in one child process with a shared
+two-second deadline. The poll loop can start a probe without waiting for
+NVML. If another sample falls due while the worker is busy, the daemon
+discards the outstanding result, skips the overlapping sample and clears
+the baseline.
 A timeout discards the batch. A GPU-specific NVML error affects only that
 GPU. A child still waiting in the kernel prevents another from starting.
 AER is recorded first. Replay never changes an AER budget, verdict or

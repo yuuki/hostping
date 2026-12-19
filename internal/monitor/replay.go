@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/pci"
@@ -31,6 +32,11 @@ type ReplayWatch struct {
 	logf     func(string, ...any)
 	run      runner
 	done     chan struct{}
+	// Protect publication against a new poll overtaking the NVML read.
+	mu      sync.Mutex
+	active  bool
+	discard bool
+	worker  sync.WaitGroup
 }
 
 func NewReplayWatch(endpoints []model.Endpoint, logf func(string, ...any)) *ReplayWatch {
@@ -60,12 +66,37 @@ func NewReplayWatch(endpoints []model.Endpoint, logf func(string, ...any)) *Repl
 	return w
 }
 
-// Sample calls record once per mapped GPU. A nil delta means unknown.
-func (w *ReplayWatch) Sample(ctx context.Context, record func(context.Context, string, *int)) {
-	if w == nil || len(w.bdfs) == 0 {
+// Schedule starts at most one read without delaying a gate or probe. If
+// another sample falls due before it finishes, discard the late result
+// and break the baseline so the next delta cannot span a missed sample.
+func (w *ReplayWatch) Schedule(ctx context.Context, record func(context.Context, string, *int)) {
+	if len(w.bdfs) == 0 {
 		return
 	}
-	data, err := w.read(ctx)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active {
+		w.discard = true
+		w.publish(ctx, record, nil, fmt.Errorf("previous read exceeded the sample interval"))
+		return
+	}
+	w.active = true
+	w.worker.Go(func() {
+		data, err := w.read(ctx)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.discard && ctx.Err() == nil {
+			w.publish(ctx, record, data, err)
+		}
+		w.active, w.discard = false, false
+	})
+}
+
+// Wait drains the last scheduled publication before telemetry shuts down.
+func (w *ReplayWatch) Wait() { w.worker.Wait() }
+
+// publish calls record once per mapped GPU. A nil delta means unknown.
+func (w *ReplayWatch) publish(ctx context.Context, record func(context.Context, string, *int), data []byte, err error) {
 	var rows map[string]ReplayReading
 	if err == nil {
 		err = json.Unmarshal(data, &rows)
@@ -108,7 +139,7 @@ func (w *ReplayWatch) Sample(ctx context.Context, record func(context.Context, s
 
 // A driver blocked in uninterruptible sleep can delay even SIGKILL. Bound
 // the poll independently of Wait and never stack up children in that case.
-// Only the poll loop touches w.done. Late results are discarded.
+// Only the worker touches w.done. Late results are discarded.
 func (w *ReplayWatch) read(ctx context.Context) ([]byte, error) {
 	if w.done != nil {
 		select {
@@ -129,6 +160,9 @@ func (w *ReplayWatch) read(ctx context.Context) ([]byte, error) {
 	}()
 	select {
 	case <-done:
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return data, err
 	case <-ctx.Done():
 		return nil, ctx.Err()

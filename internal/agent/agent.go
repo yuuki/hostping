@@ -244,6 +244,7 @@ func Run(cfg config.Config) error {
 	d := &daemon{rig: rt, loop: loop, tel: tel, live: live, rp: rp, ps: ps, drift: dt, gate: newSchedGate(cfg, logging.Infof), passive: newPassiveWatch(cfg, g, logging.Infof), now: rt.mon.Now}
 	if cfg.PCIeReplay {
 		d.replay = monitor.NewReplayWatch(g.Endpoints, logging.Infof)
+		defer d.replay.Wait()
 	}
 	if d.passive != nil {
 		rt.mon.PCIeNeed = d.passive.need
@@ -715,6 +716,6 @@ func PrintTopology(cfg config.Config) error {
 // recordReplay also runs on failed RNIC polls. Replay never feeds scheduling.
 func (d *daemon) recordReplay(ctx context.Context, reading *model.PCIePassive) {
 	if reading != nil && reading.Sampled && d.replay != nil {
-		d.replay.Sample(ctx, d.tel.RecordReplay)
+		d.replay.Schedule(ctx, d.tel.RecordReplay)
 	}
 }
