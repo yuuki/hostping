@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -16,108 +17,55 @@ func NVIDIAInterconnects(gpus []model.Endpoint) ([]model.GPUPeer, map[string]boo
 }
 
 func nvidiaInterconnects(ctx context.Context, run runner, gpus []model.Endpoint) ([]model.GPUPeer, map[string]bool) {
-	index, modes := nvidiaIndex(ctx, run, true)
-	if len(gpus) < 2 {
+	raw, err := run(ctx, "nvidia-smi", indexQuery+",c2c.mode", "--format=csv,noheader")
+	if err != nil && len(gpus) >= 2 {
+		// Older drivers reject the entire query for an unknown field.
+		raw, err = run(ctx, "nvidia-smi", indexQuery, "--format=csv,noheader")
+	}
+	if err != nil {
+		return nil, nil
+	}
+	index, modes := parseNvidiaIndex(raw, true)
+	if len(gpus) < 2 || len(index) < 2 {
 		return nil, modes
 	}
-	if index == nil {
-		// Older drivers reject the entire query for an unknown field.
-		index, _ = nvidiaIndex(ctx, run, false)
-	}
-	if len(index) < 2 {
+	matrix, err := run(ctx, "nvidia-smi", "topo", "-m")
+	if err != nil {
 		return nil, modes
 	}
 	labels := map[string]string{}
 	for i, bdf := range index {
 		labels[bdf] = "GPU" + i
 	}
-	matrix, err := run(ctx, "nvidia-smi", "topo", "-m")
+	peers := parseNVLinks(string(matrix), labels, gpus)
+	if len(peers) == 0 {
+		return nil, modes
+	}
+	// GPU indices can be reassigned between the two commands, even
+	// when the number of GPUs stays the same. C2C is keyed by BDF
+	// within one query and does not depend on the matrix.
+	raw, err = run(ctx, "nvidia-smi", indexQuery, "--format=csv,noheader")
 	if err != nil {
 		return nil, modes
 	}
-	return parseNVLinks(string(matrix), labels, gpus), modes
-}
-
-// Both dmon and topo name GPUs by driver index, not PCI discovery order.
-// Only the topology command requests C2C mode. Keep an unsupported mode
-// distinct from a known Disabled, and reject an ambiguous mapping.
-func nvidiaIndex(ctx context.Context, run runner, withC2C bool) (map[string]string, map[string]bool) {
-	query := "--query-gpu=index,pci.bus_id"
-	if withC2C {
-		query += ",c2c.mode"
+	after, _ := parseNvidiaIndex(raw, true)
+	if !maps.Equal(index, after) {
+		return nil, modes
 	}
-	raw, err := run(ctx, "nvidia-smi", query, "--format=csv,noheader")
-	if err != nil {
-		return nil, nil
-	}
-	index := map[string]string{}
-	seen := map[string]bool{}
-	modes := map[string]bool{}
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		i, rest, ok := strings.Cut(line, ",")
-		if !ok {
-			continue
-		}
-		i = strings.TrimSpace(i)
-		if _, err := strconv.ParseUint(i, 10, 32); err != nil {
-			continue
-		}
-		addr, mode, _ := strings.Cut(rest, ",")
-		bdf := normalizeBDF(addr)
-		if bdf == "" {
-			continue
-		}
-		if seen[bdf] || index[i] != "" {
-			// The query worked, so retrying without c2c.mode cannot
-			// resolve the ambiguity.
-			return map[string]string{}, nil
-		}
-		seen[bdf], index[i] = true, bdf
-		if withC2C {
-			switch strings.TrimSpace(mode) {
-			case "Enabled":
-				modes[bdf] = true
-			case "Disabled":
-				modes[bdf] = false
-			}
-		}
-	}
-	return index, modes
+	return peers, modes
 }
 
 // The header can include NICs, CPUs and affinity fields. Locate GPU
 // columns by label, check each row's diagonal, and require the same NV#
 // in both directions. A missing or shifted cell must not invent a peer.
 func parseNVLinks(matrix string, labels map[string]string, gpus []model.Endpoint) []model.GPUPeer {
-	cols := map[string]int{}
-	rows := map[string][]string{}
-	for line := range strings.SplitSeq(matrix, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 0 || !strings.HasPrefix(f[0], "GPU") {
-			continue
-		}
-		if len(cols) == 0 {
-			for i, name := range f {
-				index, ok := strings.CutPrefix(name, "GPU")
-				if !ok || index == "" {
-					continue
-				}
-				if _, err := strconv.ParseUint(index, 10, 32); err != nil {
-					continue
-				}
-				if cols[name] != 0 {
-					return nil
-				}
-				cols[name] = i + 1 // first field of a row is its label
-			}
-			continue
-		}
-		name := f[0]
-		if col := cols[name]; col != 0 {
-			if rows[name] != nil || col >= len(f) || f[col] != "X" {
-				return nil
-			}
-			rows[name] = f
+	cols, rows := nvlinkMatrix(matrix)
+	if len(cols) != len(labels) || len(rows) != len(labels) {
+		return nil
+	}
+	for _, label := range labels {
+		if cols[label] == 0 {
+			return nil
 		}
 	}
 	cell := func(from, to string) string {
@@ -142,4 +90,49 @@ func parseNVLinks(matrix string, labels map[string]string, gpus []model.Endpoint
 		}
 	}
 	return out
+}
+
+// nvlinkMatrix indexes GPU rows by name. Matrix order can differ from
+// both the index query and the order of GPU endpoints in the graph.
+func nvlinkMatrix(matrix string) (map[string]int, map[string][]string) {
+	var cols map[string]int
+	rows := map[string][]string{}
+	for line := range strings.SplitSeq(matrix, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || !strings.HasPrefix(f[0], "GPU") {
+			continue
+		}
+		if cols == nil {
+			cols = gpuColumns(f)
+			if len(cols) == 0 {
+				return nil, nil
+			}
+			continue
+		}
+		name := f[0]
+		col := cols[name]
+		if col == 0 || rows[name] != nil || col >= len(f) || f[col] != "X" {
+			return nil, nil
+		}
+		rows[name] = f
+	}
+	return cols, rows
+}
+
+func gpuColumns(header []string) map[string]int {
+	cols := map[string]int{}
+	for i, name := range header {
+		index, ok := strings.CutPrefix(name, "GPU")
+		if !ok {
+			continue
+		}
+		if _, err := strconv.ParseUint(index, 10, 32); err != nil {
+			continue
+		}
+		if cols[name] != 0 {
+			return nil
+		}
+		cols[name] = i + 1 // first field of a row is its label
+	}
+	return cols
 }

@@ -115,3 +115,51 @@ func TestNVLinkWithoutC2CQuery(t *testing.T) {
 		t.Fatalf("got peers %+v, modes %+v", peers, modes)
 	}
 }
+
+func TestNVLinkRequiresStableIndex(t *testing.T) {
+	gpus := []model.Endpoint{{ID: "a", PCIeBDF: "0000:18:00.0"}, {ID: "b", PCIeBDF: "0000:19:00.0"}, {ID: "c", PCIeBDF: "0000:38:00.0"}}
+	for _, tc := range []struct {
+		name, matrix, after string
+	}{
+		{"missing GPU", "GPU0 GPU1\nGPU0 X NV4\nGPU1 NV4 X", smiIndexOut},
+		{"renumbered", topoMatrix, "0, 0000:18:00.0\n1, 0000:38:00.0\n2, 0000:19:00.0\n"},
+		{"recheck failed", topoMatrix, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch args[0] {
+				case indexQuery + ",c2c.mode":
+					return []byte(strings.Replace(smiIndexOut, "18:00.0", "18:00.0, Enabled", 1)), nil
+				case "topo":
+					return []byte(tc.matrix), nil
+				case indexQuery:
+					if tc.after == "" {
+						return nil, context.DeadlineExceeded
+					}
+					return []byte(tc.after), nil
+				}
+				t.Fatalf("unexpected command %v", args)
+				return nil, nil
+			}
+			peers, modes := nvidiaInterconnects(t.Context(), run, gpus)
+			if len(peers) != 0 || !modes[gpus[0].PCIeBDF] {
+				t.Fatalf("got peers %+v and C2C modes %v", peers, modes)
+			}
+		})
+	}
+}
+
+func TestInventoryRequiresPCIDomain(t *testing.T) {
+	const raw = "0, 18:00.0, Enabled\n1, 0000:38:00.0, Disabled\n"
+	gpus := []model.Endpoint{{ID: "a", PCIeBDF: "0000:18:00.0"}, {ID: "b", PCIeBDF: "0001:18:00.0"}, {ID: "c", PCIeBDF: "0000:38:00.0"}}
+	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "topo" {
+			return []byte("GPU0 GPU1\nGPU0 X NV4\nGPU1 NV4 X"), nil
+		}
+		return []byte(raw), nil
+	}
+	peers, modes := nvidiaInterconnects(t.Context(), run, gpus)
+	if len(peers) != 0 || !maps.Equal(modes, map[string]bool{"0000:38:00.0": false}) {
+		t.Fatalf("ambiguous PCI address accepted: %+v %v", peers, modes)
+	}
+}
