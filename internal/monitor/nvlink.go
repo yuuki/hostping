@@ -98,6 +98,11 @@ func nvlinkMatrix(matrix string) (map[string]int, map[string][]string) {
 	var cols map[string]int
 	rows := map[string][]string{}
 	for line := range strings.SplitSeq(matrix, "\n") {
+		// nvidia-smi can underline the header even when writing to a pipe.
+		if cols == nil {
+			line = strings.TrimPrefix(strings.TrimSpace(line), "\x1b[4m")
+			line = strings.TrimSuffix(line, "\x1b[0m")
+		}
 		f := strings.Fields(line)
 		if len(f) == 0 || !strings.HasPrefix(f[0], "GPU") {
 			continue

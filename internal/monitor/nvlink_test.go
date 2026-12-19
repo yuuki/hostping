@@ -23,6 +23,13 @@ NIC Legend:
   NIC0: mlx5_0
 `
 
+// GPU-only excerpt from nvidia-smi topo -m, reduced to three GPUs.
+// The driver underlines the header even when stdout is a pipe.
+const underlinedMatrix = "\t\x1b[4mGPU0\tGPU1\tGPU2\x1b[0m\n" +
+	"GPU0\t X \tNV18\tNV18\n" +
+	"GPU1\tNV18\t X \tNV18\n" +
+	"GPU2\tNV18\tNV18\t X \n"
+
 func TestNVLinkPeers(t *testing.T) {
 	// Two domains share bus:dev.fn. Hostping's gpu0 is nvidia-smi's
 	// GPU2; PCI discovery skipped GPU1 entirely.
@@ -34,6 +41,7 @@ func TestNVLinkPeers(t *testing.T) {
 		want                  []model.GPUPeer
 	}{
 		{"bonded", index, topoMatrix, nil, []model.GPUPeer{{Source: "gpu0", Target: "gpu1", Kind: model.PeerNVLink, NVLinks: 18}}},
+		{"underlined header", index, underlinedMatrix, nil, []model.GPUPeer{{Source: "gpu0", Target: "gpu1", Kind: model.PeerNVLink, NVLinks: 18}}},
 		{"asymmetric", index, strings.Replace(topoMatrix, "NV18", "NV2", 1), nil, nil},
 		{"no peer", index, strings.ReplaceAll(topoMatrix, "NV18", "SYS"), nil, nil},
 		{"bad count", index, strings.ReplaceAll(topoMatrix, "NV18", "NV#"), nil, nil},
