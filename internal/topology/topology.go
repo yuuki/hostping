@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/yuuki/hostping/internal/model"
+	"github.com/yuuki/hostping/internal/pci"
 )
 
 // Graph is the intra-host network: RNICs, endpoints, links, and RNIC→endpoint paths.
@@ -318,9 +319,9 @@ func LoadFile(path string) (Graph, error) {
 	return g, nil
 }
 
-// Validate rejects a graph the engine cannot probe. Without it a file that
-// merely forgot "paths" is accepted here and fails much later as "no loopback
-// measurements", which says nothing about the file.
+// Validate checks the probe graph and any optional inventory. Without it
+// a file that merely forgot "paths" is accepted here and fails much later
+// as "no loopback measurements", which says nothing about the file.
 func (g Graph) Validate() error {
 	rnics, err := uniqueIDs("rnic", len(g.RNICs), func(i int) string { return g.RNICs[i].ID })
 	if err != nil {
@@ -360,6 +361,59 @@ func (g Graph) Validate() error {
 			return fmt.Errorf("%s: duplicate path", where)
 		}
 		seen[key] = struct{}{}
+	}
+	return g.validateInventory()
+}
+
+func (g Graph) validateInventory() error {
+	gpus := map[string]bool{}
+	for _, e := range g.Endpoints {
+		if e.Kind == model.EndpointGPU {
+			gpus[e.ID] = true
+		} else if e.C2CEnabled != nil {
+			return fmt.Errorf("endpoint %q: c2c_enabled requires a GPU", e.ID)
+		}
+	}
+	pairs := map[[2]string]bool{}
+	for i, p := range g.GPUPeers {
+		for _, id := range []string{p.Source, p.Target} {
+			if !gpus[id] {
+				return fmt.Errorf("gpu_peers[%d]: %q is not a GPU endpoint", i, id)
+			}
+		}
+		if p.Source == p.Target {
+			return fmt.Errorf("gpu_peers[%d]: self-link on %q", i, p.Source)
+		}
+		key := [2]string{min(p.Source, p.Target), max(p.Source, p.Target)}
+		if pairs[key] {
+			return fmt.Errorf("gpu_peers[%d]: duplicate GPU pair %q and %q", i, p.Source, p.Target)
+		}
+		pairs[key] = true
+		switch p.Kind {
+		case model.PeerNVLink:
+			if p.NVLinks <= 0 {
+				return fmt.Errorf("gpu_peers[%d]: nvlink requires a positive nvlinks count", i)
+			}
+		case model.PeerXGMI:
+			if p.NVLinks != 0 {
+				return fmt.Errorf("gpu_peers[%d]: xgmi cannot have nvlinks", i)
+			}
+		default:
+			return fmt.Errorf("gpu_peers[%d]: unknown kind %q", i, p.Kind)
+		}
+	}
+	devices := map[string]bool{}
+	for i, m := range g.CXLMemory {
+		if !isCXLMemdev(m.Device) {
+			return fmt.Errorf("cxl_memory[%d]: invalid device %q, expected memN", i, m.Device)
+		}
+		if devices[m.Device] {
+			return fmt.Errorf("cxl_memory[%d]: duplicate device %q", i, m.Device)
+		}
+		devices[m.Device] = true
+		if m.PCIeBDF != "" && !pci.IsBDF(m.PCIeBDF) {
+			return fmt.Errorf("cxl_memory[%d]: invalid pcie_bdf %q", i, m.PCIeBDF)
+		}
 	}
 	return nil
 }
