@@ -34,8 +34,14 @@ tests:
       # Advisory, two runs: info only.
       - series: 'hostping_diagnosis_count_total{job="hostping",instance="host-a:9464",otel_scope_name="github.com/yuuki/hostping",code="path_latency_abnormal",confidence="medium"}'
         values: '_x5 1x4 2x30'
+      # Two processes, ten causes each, with stale intervals between.
       - series: 'hostping_diagnosis_count_total{job="hostping",instance="host-a:9464",otel_scope_name="github.com/yuuki/hostping",code="collective_contention",confidence="medium"}'
-        values: '_x5 1x4 2x30'
+        values: '_x5 10 stale _x2 10 stale'
+      - series: 'hostping_collective_contention_timestamp_seconds{job="hostping",instance="host-a:9464",code="collective_contention",confidence="medium"}'
+        values: '_x5 300 stale _x2 540 stale'
+      # Multiple scrapes of a single run must never trigger an alert.
+      - series: 'hostping_collective_contention_timestamp_seconds{job="hostping",instance="host-once:9464",code="collective_contention",confidence="medium"}'
+        values: '_x5 300x39'
       # Advisory at low (a slot narrower than the RNIC by design), two runs:
       # info only, never a page or a ticket.
       - series: 'hostping_diagnosis_count_total{job="hostping",instance="host-a:9464",otel_scope_name="github.com/yuuki/hostping",code="rnic_pcie_undersized",confidence="low"}'

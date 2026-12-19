@@ -202,7 +202,7 @@ intr 1 2 3
 	want := map[int]monitor.CPUTicks{
 		0: {Busy: 10 + 1 + 2 + 20, Total: 70 + 50},
 		1: {Busy: 5, Total: 10}, // cpu3 is offline: absent from /proc/stat
-		2: {},
+		2: {MemoryOnly: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -254,5 +254,36 @@ func TestReadCPUFromCPUListMissingOrMalformed(t *testing.T) {
 	write(filepath.Join(sys, "devices/system/node/node1/cpulist"), "0-\n")
 	if _, err := monitor.ReadCPUFrom(proc, sys); err == nil || !strings.Contains(err.Error(), "node1 cpulist") {
 		t.Fatalf("malformed cpulist: err = %v, want one naming node1 cpulist", err)
+	}
+}
+
+func TestCollectiveRequiresCPUDeltas(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.CollectiveStress = true
+	tick := monitor.CPUTicks{Total: 10}
+	next := monitor.CPUTicks{Total: 20}
+	mem := monitor.CPUTicks{MemoryOnly: true}
+	for _, tc := range []struct {
+		name string
+		a, b map[int]monitor.CPUTicks
+		idle bool
+	}{
+		{"no progress", map[int]monitor.CPUTicks{0: tick, 1: tick}, map[int]monitor.CPUTicks{0: tick, 1: tick}, false},
+		{"partial", map[int]monitor.CPUTicks{0: tick, 1: tick}, map[int]monitor.CPUTicks{0: next, 1: tick}, false},
+		{"missing", map[int]monitor.CPUTicks{0: tick, 1: tick}, map[int]monitor.CPUTicks{0: next}, false},
+		{"memory only", map[int]monitor.CPUTicks{0: tick, 1: mem}, map[int]monitor.CPUTicks{0: next, 1: mem}, true},
+		{"both", map[int]monitor.CPUTicks{0: tick, 1: tick}, map[int]monitor.CPUTicks{0: next, 1: next}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &cpuSampler{StaticSampler: monitor.StaticSampler{GPU: idleGPU()}, ticks: []map[int]monitor.CPUTicks{tc.a, tc.b}}
+			m := monitor.New(cfg, topology.Fig2(), s)
+			if _, err := m.Poll(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			d, err := m.Poll(t.Context())
+			if err != nil || d.HostIdle != tc.idle || d.IdleKnown != tc.idle || d.CPUUnknown == tc.idle {
+				t.Fatalf("decision=%+v err=%v", d, err)
+			}
+		})
 	}
 }

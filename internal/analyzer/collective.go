@@ -25,19 +25,29 @@ func CollectiveRound(g topology.Graph, cfg config.Config, solo, loaded []model.P
 		if !ok || c.RNIC != m.RNIC || c.Endpoint != m.Endpoint || (i > 0 && p.Distance.Key() != round.Distance) {
 			return round, nil, fmt.Errorf("mismatched collective path %s->%s", c.RNIC, c.Endpoint)
 		}
+		if c.Addressing != m.Addressing {
+			return round, nil, fmt.Errorf("collective addressing changed for %s->%s: solo %+v, concurrent %+v", m.RNIC, m.Endpoint, m.Addressing, c.Addressing)
+		}
 		if m.BandwidthBPS == 0 || m.SmallLatNsP50 == 0 || c.BandwidthBPS == 0 || c.SmallLatNsP50 == 0 {
 			return round, nil, fmt.Errorf("unusable collective reading %s->%s", m.RNIC, m.Endpoint)
 		}
 		round.Distance = p.Distance.Key()
 		row := model.CollectivePath{
-			RNIC: m.RNIC, Endpoint: m.Endpoint, LinkIDs: p.LinkIDs,
+			RNIC: m.RNIC, Endpoint: m.Endpoint,
 			BandwidthBPS: c.BandwidthBPS, SmallLatNsP50: c.SmallLatNsP50,
 			BandwidthRatio: float64(c.BandwidthBPS) / float64(m.BandwidthBPS),
 			LatencyRatio:   float64(c.SmallLatNsP50) / float64(m.SmallLatNsP50),
 		}
+		// Count a hop only once per distinct path, including routes
+		// supplied by a topology file that lists the same hop twice.
+		for _, id := range p.LinkIDs {
+			if !slices.Contains(row.LinkIDs, id) {
+				row.LinkIDs = append(row.LinkIDs, id)
+			}
+		}
 		round.Paths = append(round.Paths, row)
 		fanIn[m.Endpoint]++
-		for _, id := range p.LinkIDs {
+		for _, id := range row.LinkIDs {
 			byLink[id] = append(byLink[id], row)
 		}
 	}
@@ -74,7 +84,7 @@ func CollectiveRound(g topology.Graph, cfg config.Config, solo, loaded []model.P
 		drop := row.BandwidthRatio < min(1, bw)*(1-cfg.AbnormalTh)
 		ref := max(1, lat)
 		rise := row.LatencyRatio > ref*(1+cfg.AbnormalTh) &&
-			(row.LatencyRatio-ref)*float64(m.SmallLatNsP50) >= float64(cfg.LatencyFloor.Nanoseconds())
+			float64(row.SmallLatNsP50) >= ref*float64(m.SmallLatNsP50)+float64(cfg.LatencyFloor.Nanoseconds())
 		if drop || rise {
 			row.Asymmetric = true
 			causes = append(causes, model.RootCause{
@@ -90,10 +100,10 @@ func CollectiveRound(g topology.Graph, cfg config.Config, solo, loaded []model.P
 }
 
 // A cross-root GPU can meet its solo baseline without proving all its hops
-// healthy. A cleared recheck, however, leaves a low original sweep reading
+// healthy. A cleared recheck leaves the original bandwidth or latency outlier
 // in the report. That reading is unsuitable as a denominator for a verdict.
 func soloPassed(m model.PathMeasurement) bool {
-	return m.BWRecheck == nil && m.LatencyStatus != model.LatencyAbnormal &&
+	return m.BWRecheck == nil && m.LatencyRecheck == nil && m.LatencyStatus != model.LatencyAbnormal &&
 		(m.Status == model.PathNormal || m.UncertainReason == model.UncertainNonAffinitive || m.UncertainReason == model.UncertainBelowCeiling)
 }
 

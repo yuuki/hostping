@@ -324,7 +324,7 @@ func (c Config) TelemetryExporters() (prometheusAddr, otlpEndpoint string) {
 // RegisterDiagnoseFlags keeps maintenance traffic out of the daemon,
 // calibration and every other command.
 func (c *Config) RegisterDiagnoseFlags(fs *flag.FlagSet) {
-	fs.BoolVar(&c.CollectiveStress, "collective-stress", c.CollectiveStress, "run synchronized multi-RNIC loopbacks on a drained, idle host after the solo sweep. Both phases honor --idle-gate-command when set. Try --sim --fault contention:pcie.rnic0")
+	fs.BoolVar(&c.CollectiveStress, "collective-stress", c.CollectiveStress, "run synchronized multi-RNIC loopbacks on a drained, idle host after the solo sweep. Both phases honor --idle-gate-command when set. Omit or use --collective-stress=false to disable. Try --sim --fault contention:pcie.rnic0")
 }
 
 func (c *Config) RegisterFlags(fs *flag.FlagSet) {

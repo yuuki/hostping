@@ -31,14 +31,11 @@ func main() {
 		}
 		return
 	}
-	cfg := config.Defaults()
-	fs := flag.NewFlagSet("hostpingctl "+cmd, flag.ExitOnError)
-	cfg.RegisterFlags(fs)
-	if cmd == "diagnose" {
-		cfg.RegisterDiagnoseFlags(fs)
+	cfg, err := parseCommand(cmd, os.Args[2:], flag.ExitOnError)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
-	_ = cfg.Parse(fs, os.Args[2:])
-	cfg.Once = true
 	switch cmd {
 	case "diagnose", "once":
 		if err := agent.Run(cfg); err != nil {
@@ -59,6 +56,31 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+}
+
+func parseCommand(cmd string, args []string, handling flag.ErrorHandling) (config.Config, error) {
+	cfg := config.Defaults()
+	fs := flag.NewFlagSet("hostpingctl "+cmd, handling)
+	cfg.RegisterFlags(fs)
+	if cmd == "diagnose" {
+		cfg.RegisterDiagnoseFlags(fs)
+	}
+	if err := cfg.Parse(fs, args); err != nil {
+		return cfg, err
+	}
+	// The shared --once flag must never turn a CLI command into a daemon.
+	cfg.Once = true
+	if cmd == "diagnose" || cmd == "once" {
+		// A positional argument stops flag parsing. Never let a stray
+		// "false" silently discard a subsequent --sim or scheduler gate.
+		if fs.NArg() != 0 {
+			return cfg, fmt.Errorf("unexpected argument %q (use --flag=false for boolean flags)", fs.Arg(0))
+		}
+		if !cfg.Sim && cfg.SimFault != "" {
+			return cfg, fmt.Errorf("--fault requires --sim")
+		}
+	}
+	return cfg, nil
 }
 
 func usage() {

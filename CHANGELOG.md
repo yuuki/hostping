@@ -17,6 +17,15 @@ becomes the notes of its GitHub Release (see
   `--sim --fault contention:pcie.rnic0` with the flag. The probe library
   adds `hostping_collective` to the C ABI. Install the CLI and library
   together. Live stress measurements still need RDMA hardware validation.
+- `hostping.collective.contention_timestamp` lets the bundled Prometheus
+  rule distinguish one-shot stress reports with equal cause counts.
+
+### Fixed
+
+- `hostpingctl diagnose` and `once` reject unexpected positional arguments
+  and `--fault` without `--sim`. Use `--collective-stress=false` or omit the
+  flag to disable stress. The maintenance mode requires complete load
+  samples and verifies peer WRITE completions throughout measurement.
 
 ## [0.2.7] - 2026-12-18
 

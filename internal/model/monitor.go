@@ -8,6 +8,10 @@ type RNICCounters struct {
 	Netdev  string
 	RxBytes uint64
 	TxBytes uint64
+	// A partial byte pair, or switching between the IB and netdev
+	// counters, cannot establish idle before a stress round.
+	BytesIncomplete bool
+	NetdevBytes     bool
 	// Drops is every drop counter read, by lower-cased counter name, with
 	// its cumulative value. A name read from two sources is summed.
 	Drops             map[string]uint64

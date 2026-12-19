@@ -27,8 +27,15 @@ func TestCollectiveFailsClosed(t *testing.T) {
 		t.Fatalf("canceled: %v %v", rows, err)
 	}
 	for _, count := range []int{0, 1, 65} {
-		if rows, err := p.Collective(t.Context(), make([]model.LoopbackTarget, count), 1, 4096); err == nil || rows != nil {
+		bad := make([]model.LoopbackTarget, count)
+		if rows, err := p.Collective(t.Context(), bad, 1, 4096); err == nil || rows != nil {
 			t.Errorf("accepted %d streams", count)
+		}
+		if _, err := (zigprobe.SimProber{}).Collective(t.Context(), bad, 1, 4096); err == nil {
+			t.Errorf("Zig simulation accepted %d streams", count)
+		}
+		if _, err := (sim.Prober{}).Collective(t.Context(), bad, 1, 4096); err == nil {
+			t.Errorf("Go simulation accepted %d streams", count)
 		}
 	}
 	if rows, err := p.Collective(t.Context(), targets, 4096, 4096); !errors.Is(err, model.ErrProbe) || rows != nil {

@@ -8,6 +8,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/yuuki/hostping/internal/model"
 )
@@ -20,8 +21,8 @@ func (p Prober) Collective(ctx context.Context, targets []model.LoopbackTarget, 
 	if err != nil {
 		return nil, err
 	}
-	if len(targets) < 2 || len(targets) > C.HOSTPING_COLLECTIVE_MAX_STREAMS {
-		return nil, fmt.Errorf("collective needs 2 to %d streams, got %d", C.HOSTPING_COLLECTIVE_MAX_STREAMS, len(targets))
+	if err := model.CheckCollectiveSize(len(targets)); err != nil {
+		return nil, err
 	}
 	reqs := make([]C.hostping_loopback_req, len(targets))
 	results := make([]C.hostping_loopback_res, len(targets))
@@ -36,8 +37,7 @@ func (p Prober) Collective(ctx context.Context, targets []model.LoopbackTarget, 
 		for i, t := range targets {
 			res := &results[i]
 			if res.rc != 0 {
-				err := mapProbeErr(int(res.rc), C.GoString(&res.err[0]))
-				return nil, fmt.Errorf("collective %s->%s: %w", t.RNIC.ID, t.Endpoint.ID, err)
+				return nil, collectiveError(t, int(res.rc), C.GoString(&res.err[0]))
 			}
 		}
 		return nil, mapProbeErr(int(rc), "collective round failed")
@@ -49,9 +49,29 @@ func (p Prober) Collective(ctx context.Context, targets []model.LoopbackTarget, 
 	return rows, nil
 }
 
+func collectiveError(t model.LoopbackTarget, rc int, msg string) error {
+	err := mapProbeErr(rc, msg)
+	if strings.HasPrefix(msg, "CollectiveRound: ") {
+		return err
+	}
+	return fmt.Errorf("collective %s->%s: %w", t.RNIC.ID, t.Endpoint.ID, err)
+}
+
+// Exercise the raw C count contract independently of the Go preflight.
+// Go test files cannot import C.
+func collectiveCountABI(n int) (limit, rc, first int, msg string) {
+	var reqs [C.HOSTPING_COLLECTIVE_MAX_STREAMS + 1]C.hostping_loopback_req
+	var results [C.HOSTPING_COLLECTIVE_MAX_STREAMS + 1]C.hostping_loopback_res
+	code := C.hostping_collective(&reqs[0], &results[0], C.uint32_t(n))
+	return C.HOSTPING_COLLECTIVE_MAX_STREAMS, int(code), int(results[0].rc), C.GoString(&results[0].err[0])
+}
+
 // Collective models all paths under the same load. A contention fault
 // halves bandwidth and adds 1 us only while the other RNICs are active.
 func (p SimProber) Collective(ctx context.Context, targets []model.LoopbackTarget, small, large uint32) ([]model.PathMeasurement, error) {
+	if err := model.CheckCollectiveSize(len(targets)); err != nil {
+		return nil, err
+	}
 	timeout, err := effectiveTimeoutMS(ctx, p.Prober.timeoutMS())
 	if err != nil {
 		return nil, err

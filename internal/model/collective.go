@@ -1,5 +1,17 @@
 package model
 
+import "fmt"
+
+// MaxCollectiveStreams matches HOSTPING_COLLECTIVE_MAX_STREAMS in hostping.h.
+const MaxCollectiveStreams = 64
+
+func CheckCollectiveSize(n int) error {
+	if n < 2 || n > MaxCollectiveStreams {
+		return fmt.Errorf("collective needs 2 to %d streams, got %d", MaxCollectiveStreams, n)
+	}
+	return nil
+}
+
 // LoopbackTarget identifies one member of a synchronized WRITE round.
 type LoopbackTarget struct {
 	RNIC     RNIC

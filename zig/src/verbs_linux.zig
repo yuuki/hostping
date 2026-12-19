@@ -930,12 +930,14 @@ const Stream = struct {
         self.warm_ns = self.loop.warm(self.req.mem_warmup_ns);
     }
 
-    pub fn pair(self: *Stream, index: ?usize) !void {
+    pub fn pair(self: *Stream, index: ?usize, progress: *collective.Progress) !void {
         const l = &self.loop;
         const req = self.req;
         const sm = try timedWrite(l.qp_s, l.cq, l.regions.src, l.regions.dst, req.small_size, req.timeout_ms);
+        progress.completed();
         const lg = try timedWrite(l.qp_s, l.cq, l.regions.src, l.regions.dst, req.large_size, req.timeout_ms);
-        if ((try timespecNs()) - self.start > @as(u64, req.timeout_ms) * 1_000_000) return error.Timeout;
+        progress.completed();
+        if ((try timespecNs()) - self.start > @as(u64, req.timeout_ms) * 1_000_000) return error.RoundTimeout;
         if (index) |i| {
             self.smalls[i] = sm;
             self.larges[i] = lg;
@@ -968,17 +970,11 @@ pub fn collectiveVerbs(reqs: []const abi.LoopbackReq, out: []LoopResult, failed:
 
     // The solo run established the IB addressing mode. Retrying one
     // stream in isolation here would invalidate the common timing window.
-    failed.* = 0;
     qp_err_detail.clear();
     collective.run(streams) catch |err| {
-        for (streams, 0..) |*s, i| {
-            if (s.failure) |cause| {
-                failed.* = i;
-                qp_err_detail.restore(s.reason);
-                return cause;
-            }
-        }
-        return err;
+        const cause = collective.failure(streams, err, failed);
+        if (failed.* < streams.len) qp_err_detail.restore(streams[failed.*].reason);
+        return cause;
     };
     for (streams, out) |*s, *res| {
         const m = Measured{ .at = s.loop.at, .reconnect_ns = 0 };

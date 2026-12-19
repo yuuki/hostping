@@ -1,5 +1,6 @@
 hostping.build.info |  | Always 1; the attributes identify the running build | Gauge | int64
 hostping.bus.utilization |  | Intra-host bus utilization | Gauge | float64
+hostping.collective.contention_timestamp | s | Unix end time of a collective run reporting asymmetric contention | Gauge | float64
 hostping.cpu.busy |  | CPU busy fraction of a NUMA node over the monitor poll interval, from /proc/stat | Gauge | float64
 hostping.diagnosis.count |  | Root-cause diagnoses emitted | Sum(monotonic=true, CumulativeTemporality) | int64
 hostping.endpoint.info |  | Always 1; the attributes identify the loopback endpoint (kind, index, PCI BDF, root port, NUMA placement) | Gauge | int64

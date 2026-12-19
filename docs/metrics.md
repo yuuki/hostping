@@ -101,7 +101,13 @@ the `paths` measured together. Join a path to its solo row by `rnic` and
   measurement. Paths missing from the solo sweep remain in `skipped_endpoints`.
 
 The ratios appear only in JSON. Existing path gauges keep the solo values.
-The diagnosis counter includes the advisory if an exporter is enabled.
+The diagnosis counter includes one advisory per asymmetric path. With
+telemetry enabled, a run with any such path also writes a single
+`hostping.collective.contention_timestamp` sample. The bundled alert uses
+the distinct run end times observed in 30 minutes, since each CLI invocation
+starts its counters from zero. Preserve the same job and instance labels
+across runs. A short-lived process may exit before Prometheus scrapes the
+result. Keep the JSON reports as the record of each maintenance run.
 
 ### Drift section
 
@@ -205,6 +211,7 @@ agent from one with nothing to report. See
 | `hostping.monitor.poll.errors` | counter | — | Monitor polls that returned an error (counters or GPU state unreadable). 0 from start-up |
 | `hostping.monitor.last_poll_timestamp` | gauge (s) | — | Unix time of the last monitor poll that completed without error |
 | `hostping.monitor.host_idle` | gauge (0/1) | — | 1 when the last clean poll found the host idle, 0 when busy or unclassified. Unlike `hostping.host.idle`, follows every poll rather than the last report |
+| `hostping.collective.contention_timestamp` | gauge (s) | `code`, `confidence` | Unix end time of a stress run with a `collective_contention` finding. Absent on ordinary runs and runs without this finding. |
 | `hostping.diagnosis.count` | counter | `code`, `confidence` | Root-cause events: one per cause of every report, the passive reports of `--pcie-interval` included |
 | `hostping.build.info` | gauge | `version`, `commit`, `zig`, `go` | Always 1; names the running build. Exported from start-up, before any run |
 | `hostping.rnic.info` | gauge | `rnic`, `device`, `pcie_bdf`, `netdev`, `link_layer`, `fabric`, `socket`, `numa` | Always 1, one series per RNIC; maps the `rnic` ID the other series carry to the IB device name (`mlx5_N`), PCI address, netdev, port link layer (`Ethernet`/`InfiniBand`), mutual-probe pairing key (`fabric`, e.g. `v4:10.0.0.0`) and NUMA placement. An identifier discovery could not read is `unknown`. Exported from start-up; RNICs dropped by `--exclude-rnic` have none |

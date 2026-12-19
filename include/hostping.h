@@ -154,7 +154,9 @@ int hostping_loopback(const hostping_loopback_req *req, hostping_loopback_res *r
  * entries, in matching order. Each request needs explicit sizes, iteration
  * count and timeout. Setup and teardown are serialized on the calling thread.
  * On any error discard the round. The failing entry carries rc and err
- * (entry zero for a round-wide failure). */
+ * (entry zero with prefix "CollectiveRound: " for a round-wide failure).
+ * Valid n is 2..HOSTPING_COLLECTIVE_MAX_STREAMS. For invalid n only
+ * results[0] is written when n > 0. With n == 0 no entry is written. */
 #define HOSTPING_COLLECTIVE_MAX_STREAMS 64
 int hostping_collective(const hostping_loopback_req *reqs, hostping_loopback_res *results, uint32_t n);
 /* Releases the GPU runtime contexts that loopback probes created and no

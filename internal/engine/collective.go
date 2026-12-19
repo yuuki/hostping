@@ -101,16 +101,121 @@ func (e *Engine) collectivePlan(rows []model.PathMeasurement, modes map[string]s
 	}
 	var batches []collectiveBatch
 	for _, k := range order {
+		var rounds []collectiveBatch
 		for len(pending[k]) > 0 {
-			batch := e.nextCollectiveBatch(pending[k])
-			if len(batch.solo) < 2 {
+			rounds = append(rounds, e.nextCollectiveBatch(pending[k]))
+		}
+		// Preserve the root-balanced plan whenever it covers every path.
+		if slices.ContainsFunc(rounds, func(r collectiveBatch) bool { return len(r.solo) == 1 }) {
+			rounds = compactRounds(rounds)
+		}
+		for i := range rounds {
+			batch := &rounds[i]
+			if len(batch.solo) == 1 && !batch.findPeer(rounds) {
 				skip(batch.solo[0], "no concurrent peer")
-			} else {
+			}
+		}
+		for _, batch := range rounds {
+			if len(batch.solo) >= 2 {
 				batches = append(batches, batch)
 			}
 		}
 	}
 	return batches, skipped
+}
+
+// RNICs and GPUs form a bipartite graph. A device on d paths needs
+// at least d rounds. Memory nodes can accept any number of RNICs.
+// Fold excess rounds into the maximum degree before splitting wide
+// rounds. Otherwise two RNICs left with the same GPU can both be lost.
+func compactRounds(rounds []collectiveBatch) []collectiveBatch {
+	nics, gpus := map[string]int{}, map[string]int{}
+	var d int
+	for _, r := range rounds {
+		for _, t := range r.targets {
+			nics[t.RNIC.ID]++
+			d = max(d, nics[t.RNIC.ID])
+			if t.Endpoint.Kind == model.EndpointGPU {
+				gpus[t.Endpoint.ID]++
+				d = max(d, gpus[t.Endpoint.ID])
+			}
+		}
+	}
+	for _, r := range rounds[d:] {
+		for i, t := range r.targets {
+			insertPath(rounds[:d], t, r.solo[i])
+		}
+	}
+	return rounds[:d]
+}
+
+// Both ends have a free round since their degree before insertion is
+// less than d. If the rounds differ, follow the alternating path from
+// the RNIC, exchanging its two round assignments. It ends before reaching
+// the new GPU: the only possible incoming edge there has the wrong parity.
+func insertPath(rounds []collectiveBatch, t model.LoopbackTarget, m model.PathMeasurement) {
+	var a, b *collectiveBatch
+	for i := range rounds {
+		r := &rounds[i]
+		if r.conflict(t, true) < 0 {
+			a = r
+		}
+		if r.conflict(t, false) < 0 {
+			b = r
+		}
+		if a == r && b == r {
+			break
+		}
+	}
+	for nic := true; ; nic = !nic {
+		i := b.conflict(t, nic)
+		if i < 0 {
+			b.targets = append(b.targets, t)
+			b.solo = append(b.solo, m)
+			return
+		}
+		b.targets[i], t = t, b.targets[i]
+		b.solo[i], m = m, b.solo[i]
+		a, b = b, a
+	}
+}
+
+func (b collectiveBatch) conflict(t model.LoopbackTarget, nic bool) int {
+	for i, other := range b.targets {
+		if nic && t.RNIC.ID == other.RNIC.ID || !nic && t.Endpoint.Kind == model.EndpointGPU && t.Endpoint.ID == other.Endpoint.ID {
+			return i
+		}
+	}
+	return -1
+}
+
+// A greedy full round can strand the last path to a GPU. Move one
+// compatible stream from a wide round of this class, preserving at least
+// two independent RNICs on each side. At most two streams in a round
+// conflict with the singleton (its RNIC and its GPU).
+func (b *collectiveBatch) findPeer(rounds []collectiveBatch) bool {
+	donor := -1
+	for i := range rounds {
+		if len(rounds[i].targets) > 2 && (donor < 0 || len(rounds[i].targets) > len(rounds[donor].targets)) {
+			donor = i
+		}
+	}
+	if donor < 0 {
+		return false
+	}
+	d := &rounds[donor]
+	lone := b.targets[0]
+	for i, t := range d.targets {
+		if t.RNIC.ID == lone.RNIC.ID || (t.Endpoint.Kind == model.EndpointGPU && t.Endpoint.ID == lone.Endpoint.ID) {
+			continue
+		}
+		b.solo = append(b.solo, d.solo[i])
+		b.targets = append(b.targets, t)
+		d.solo = slices.Delete(d.solo, i, i+1)
+		d.targets = slices.Delete(d.targets, i, i+1)
+		return true
+	}
+	return false
 }
 
 type collectiveCandidate struct {

@@ -46,17 +46,25 @@ groups:
       # first increment, so a series that did not exist 30 minutes ago counts
       # its first appearance as one more run. Two runs that land between the
       # same two scrapes count as one, which errs toward not paging.
+      # Each collective run starts a fresh process. Count distinct end
+      # times, even for two reports with identical cause counts. The
+      # earliest observed end time counts only while inside the window.
       - record: hostping:diagnosis_runs:30m
         expr: |
           sum by (job, instance, code, confidence) (
-              changes(hostping_diagnosis_count_total[30m])
+              changes(hostping_diagnosis_count_total{code!="collective_contention"}[30m])
             +
               (
-                  (hostping_diagnosis_count_total * 0 + 1
-                    unless hostping_diagnosis_count_total offset 30m)
+                  (hostping_diagnosis_count_total{code!="collective_contention"} * 0 + 1
+                    unless hostping_diagnosis_count_total{code!="collective_contention"} offset 30m)
                 or
-                  changes(hostping_diagnosis_count_total[30m]) * 0
+                  changes(hostping_diagnosis_count_total{code!="collective_contention"}[30m]) * 0
               )
+          )
+          or
+          max by (job, instance, code, confidence) (
+            changes(hostping_collective_contention_timestamp_seconds[30m])
+            + (min_over_time(hostping_collective_contention_timestamp_seconds[30m]) > bool time() - 1800)
           )
 
       - alert: HostpingHardwareFault

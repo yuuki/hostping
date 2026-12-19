@@ -259,22 +259,36 @@ RNIC and at most one per GPU. Remote memory on the same package under SNC
 runs separately from inter-socket memory. In topology order each RNIC picks
 a remaining endpoint, preferring the least used destination root port or
 memory node in this round. Several streams may target the same memory node.
-Unpaired paths are skipped. Fig. 2 covers all 40 paths in ten rounds of
+If a path would be left alone, the planner first swaps paths between
+rounds to use the minimum number of rounds needed by the busiest RNIC or
+GPU. It then moves compatible streams from wider rounds of this class,
+leaving at least two streams in each donor round.
+The report lists unpaired paths. Fig. 2 covers all 40 paths in ten rounds of
 four streams, including two rounds of GPUs on the RNICs' own switches.
 
 The live probe prepares independent QP pairs, completion queues and memory
 regions serially. Each poller completes any memory warm-up before the start
-barrier. Pollers time the same `--iters` small/large WRITE pairs and derive
-bandwidth the same way as the solo sweep. Faster streams keep sending
-unrecorded pairs until the last stream finishes. A live round accepts 2–64
-streams. It fails if any stream fails or if the last poller starts at or
-after the midpoint of any sampling window. The solo probe learns the
-InfiniBand addressing mode. Retrying a late failure on one stream would
-invalidate the comparison. Cancellation takes effect between rounds.
+barrier. Every poller then completes a preliminary small/large WRITE pair
+before anyone starts recording. Pollers measure `--iters` pairs as in the
+solo sweep. Faster streams keep sending unrecorded pairs through the last
+sample. All probe implementations accept 2–64 streams per round.
+
+Each live poller checks peer completion counters outside the timed WRITEs.
+The default 512 samples form eight blocks of 64 pairs. Shorter runs use
+`min(8, max(1, floor(iters / 16)))` nearly equal blocks. Every other poller
+must complete at least one WRITE during each block. This detects a stalled
+poller even when all threads recorded similar start times. It establishes
+progress at block granularity. It cannot prove overlap of every individual
+WRITE or sustained line rate. A stalled peer, a failed WRITE or a last
+start at or after another window's midpoint invalidates the entire run.
+The port, addressing mode and LID must match the solo probe. Cancellation
+takes effect between rounds.
 
 The [report](metrics.md#collective-report) divides each concurrent reading
 by its solo reading. For a verdict, paths must have met their solo bandwidth
-baseline without a recheck and have no abnormal solo latency. The reference
+baseline and have no abnormal solo latency. A path with a bandwidth or
+latency recheck keeps the original reading in its ratio and is excluded
+from verdicts and from other paths' reference sets. The reference
 is the median ratio of the other eligible paths in that round with the same
 learned class, RNIC line rate, RNIC PCIe capacity and number of streams to
 their endpoint. Without a peer, only the measurements are reported.

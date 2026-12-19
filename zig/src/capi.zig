@@ -111,7 +111,13 @@ fn storeLoopback(res: *LoopbackRes, out: verbs.LoopResult) void {
 
 export fn hostping_collective(reqs: [*]const LoopbackReq, results: [*]LoopbackRes, n: u32) i32 {
     const limit = @import("collective.zig").max_streams;
-    if (n < 2 or n > limit) return abi.ERR;
+    if (n == 0) return abi.ERR;
+    if (n < 2 or n > limit) {
+        @memset(std.mem.asBytes(&results[0]), 0);
+        results[0].rc = abi.ERR;
+        setErr(&results[0].err, "CollectiveRound: invalid stream count");
+        return abi.ERR;
+    }
     @memset(std.mem.sliceAsBytes(results[0..n]), 0);
     for (reqs[0..n], results[0..n]) |*req, *res| {
         if (req.sim != 0 or req.small_size == 0 or req.small_size >= req.large_size or
@@ -123,8 +129,16 @@ export fn hostping_collective(reqs: [*]const LoopbackReq, results: [*]LoopbackRe
         }
     }
     var out: [limit]verbs.LoopResult = undefined;
-    var failed: usize = 0;
+    // Only an error tied to a specific path sets a valid index.
+    var failed: usize = n;
     verbs.collectiveVerbs(reqs[0..n], out[0..n], &failed) catch |err| {
+        if (failed == n) {
+            const res = &results[0];
+            res.rc = if (err == error.RoundTimeout) abi.ERR_TIMEOUT else errclass.verbsRC(err);
+            var buf: [abi.ERR_LEN]u8 = undefined;
+            setErr(&res.err, std.fmt.bufPrint(&buf, "CollectiveRound: {s}", .{@errorName(err)}) catch "CollectiveRound: failed");
+            return res.rc;
+        }
         const res = &results[failed];
         res.rc = errclass.verbsRC(err);
         setVerbsErr(&res.err, err);

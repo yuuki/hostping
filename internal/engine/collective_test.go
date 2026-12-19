@@ -119,3 +119,58 @@ func TestCollectiveFailure(t *testing.T) {
 		t.Fatal("accepted CPU load")
 	}
 }
+
+// Exercise every partial 3x3 mesh, including cases where both RNICs are
+// left with the same GPU and there is no wide round to take a peer from.
+func TestCollectiveSparseMeshes(t *testing.T) {
+	g := topology.Fig2()
+	g.RNICs = g.RNICs[:3]
+	g.Endpoints = g.Endpoints[:3]
+	for i := range g.RNICs {
+		g.RNICs[i].Socket = 0
+	}
+	for i := range g.Paths {
+		g.Paths[i].Distance = g.Paths[0].Distance
+	}
+	e := quietEngine(config.Defaults(), g, &flatProber{})
+	for mask := 1; mask < 1<<9; mask++ {
+		var rows []model.PathMeasurement
+		var degree [6]int
+		for i, n := range g.RNICs {
+			for j, ep := range g.Endpoints {
+				if mask&(1<<(i*3+j)) != 0 {
+					rows = append(rows, flatMeasurement(n, ep))
+					degree[i]++
+					degree[3+j]++
+				}
+			}
+		}
+		batches, skipped := e.collectivePlan(rows, nil)
+		var maxDegree int
+		for _, d := range degree {
+			maxDegree = max(maxDegree, d)
+		}
+		// Each path through the busiest device needs one other path.
+		wantSkipped := max(0, 2*maxDegree-len(rows))
+		if len(skipped) != wantSkipped {
+			t.Fatalf("mask %09b: skipped %v, want %d", mask, skipped, wantSkipped)
+		}
+		seen := map[[2]string]bool{}
+		for _, b := range batches {
+			if len(b.targets) < 2 {
+				t.Fatal("unpaired batch")
+			}
+			nics, gpus := map[string]bool{}, map[string]bool{}
+			for i, p := range b.targets {
+				k := [2]string{p.RNIC.ID, p.Endpoint.ID}
+				if seen[k] || nics[k[0]] || gpus[k[1]] || b.solo[i].RNIC != k[0] || b.solo[i].Endpoint != k[1] {
+					t.Fatalf("mask %09b: duplicate or mismatched target %+v", mask, b)
+				}
+				seen[k], nics[k[0]], gpus[k[1]] = true, true, true
+			}
+		}
+		if len(seen)+len(skipped) != len(rows) {
+			t.Fatalf("mask %09b: missing path", mask)
+		}
+	}
+}

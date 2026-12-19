@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"time"
 
@@ -355,6 +356,14 @@ func (m *Monitor) pollRNICs(ctx context.Context, now time.Time) (rnicPoll, error
 		}
 		if err != nil {
 			return rnicPoll{}, err
+		}
+		if m.Cfg.CollectiveStress {
+			if c.BytesIncomplete {
+				return rnicPoll{}, fmt.Errorf("%s: collective stress requires both RX and TX byte counters", n.ID)
+			}
+			if p, ok := m.prev[n.ID]; ok && p.NetdevBytes != c.NetdevBytes {
+				return rnicPoll{}, fmt.Errorf("%s: byte counter source changed during idle check", n.ID)
+			}
 		}
 		c.Timestamp = now
 		pauseState := m.trackSource(m.pauseSrc, n.ID, pauseFamily, c.PauseSources, c.PauseGap)

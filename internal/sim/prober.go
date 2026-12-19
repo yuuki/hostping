@@ -20,6 +20,9 @@ func (p Prober) Mutual(_ context.Context, src, dst model.RNIC) (model.MutualMeas
 }
 
 func (p Prober) Collective(ctx context.Context, targets []model.LoopbackTarget, small, large uint32) ([]model.PathMeasurement, error) {
+	if err := model.CheckCollectiveSize(len(targets)); err != nil {
+		return nil, err
+	}
 	var rows []model.PathMeasurement
 	for _, t := range targets {
 		if err := ctx.Err(); err != nil {

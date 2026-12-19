@@ -67,14 +67,15 @@ type Telemetry struct {
 	runs     metric.Int64Counter
 	idle     metric.Int64Gauge
 
-	lastRun     metric.Float64Gauge
-	lastSuccess metric.Float64Gauge
-	runFailed   metric.Int64Counter
-	runDiscard  metric.Int64Counter
-	gateSkip    metric.Int64Counter
-	pollErrors  metric.Int64Counter
-	lastPoll    metric.Float64Gauge
-	monIdle     metric.Int64Gauge
+	collectiveAt metric.Float64Gauge
+	lastRun      metric.Float64Gauge
+	lastSuccess  metric.Float64Gauge
+	runFailed    metric.Int64Counter
+	runDiscard   metric.Int64Counter
+	gateSkip     metric.Int64Counter
+	pollErrors   metric.Int64Counter
+	lastPoll     metric.Float64Gauge
+	monIdle      metric.Int64Gauge
 
 	pcieErrors metric.Int64Counter
 	pcieBudget metric.Float64Gauge
@@ -451,6 +452,7 @@ func (t *Telemetry) initInstruments() error {
 // timestamps stay absent until their first event.
 func (t *Telemetry) initLivenessInstruments() error {
 	timestamps := []instrument[metric.Float64Gauge]{
+		{&t.collectiveAt, "hostping.collective.contention_timestamp", "s", "Unix end time of a collective run reporting asymmetric contention"},
 		{&t.lastRun, "hostping.engine.last_run_timestamp", "s", "Unix time the last engine run ended, whatever its outcome"},
 		{&t.lastSuccess, "hostping.engine.last_success_timestamp", "s", "Unix time the last engine run whose report was confirmed and written ended"},
 		{&t.lastPoll, "hostping.monitor.last_poll_timestamp", "s", "Unix time of the last monitor poll that completed without error"},
@@ -795,6 +797,17 @@ func (t *Telemetry) RecordReport(ctx context.Context, rep model.Report) {
 	}
 	t.recordMutual(ctx, rep.Mutual)
 	t.recordCauses(ctx, rep.Causes)
+	if rep.Collective != nil && !rep.Started.IsZero() {
+		// Two one-shot processes can report exactly the same number of
+		// paths. Export the run's end time once to distinguish them.
+		for _, c := range rep.Causes {
+			if c.Code == model.CauseCollectiveContention {
+				t.collectiveAt.Record(ctx, unixSeconds(rep.Started.Add(rep.Elapsed)), metric.WithAttributes(
+					attribute.String("code", c.Code), attribute.String("confidence", string(c.Confidence))))
+				break
+			}
+		}
+	}
 }
 
 // RecordDrift writes every tracked path's state against its own idle history

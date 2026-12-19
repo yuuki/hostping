@@ -204,7 +204,12 @@ Why:
   `--busy-cooldown`, 30 s) can still meet that bar with two unrelated false
   positives of the same code. If that happens, raise the threshold to `>= 3` or
   shorten the window for such hosts.
-- **Runs, not causes.** The recording rule counts `changes()` of the counter
+- **Collective stress.** Each invocation starts a new counter. The rule uses
+  `hostping_collective_contention_timestamp_seconds` to distinguish runs
+  with the same number of asymmetric paths. Both end times must reach
+  Prometheus with stable job and instance labels. Use JSON for the primary
+  record because the CLI may exit before its final metrics are scraped.
+- **Other diagnoses.** The recording rule counts `changes()` of the counter
   instead of its `increase()`. One run that names the same code for two GPUs
   adds 2 to the counter but is one run. A counter series exists only from the
   first run that emits its `(code, confidence)`, and `increase()` cannot see
@@ -999,6 +1004,10 @@ Only [collective stress](operations.md#collective-stress-on-a-drained-host)
 reports this advisory. A path lost more bandwidth or gained more latency
 than its peers under synchronized load. Confidence is `medium`. The report
 identifies the affected path. Several components on it may share that load.
+
+Check the counts in the collective log. Only `compared` paths had a
+reference for an asymmetry verdict. A run can have no comparable paths or
+a uniform loss across all peers. Inspect the ratios in JSON in both cases.
 
 Repeat on a drained host with sufficient polling CPUs. Compare the affected
 paths' `link_ids` across rounds and check `shared_links` for a common switch,

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -151,6 +152,13 @@ func TestCollectiveRefusals(t *testing.T) {
 		func(rt *rig) { rt.g.RNICs = rt.g.RNICs[:1] },
 		func(rt *rig) { rt.eng.Cfg.SmallMsgBytes = rt.eng.Cfg.LargeMsgBytes },
 		func(rt *rig) { rt.eng.Cfg.AbnormalTh = 1 },
+		func(rt *rig) { rt.eng.Cfg.ThpLowFraction = math.NaN() },
+		func(rt *rig) { rt.eng.Cfg.ThpLowFraction = -1 },
+		func(rt *rig) { rt.eng.Cfg.ThpLowFraction = 5 },
+		func(rt *rig) { rt.eng.Cfg.PFCHigh = math.Inf(1) },
+		func(rt *rig) { rt.eng.Cfg.CPUBusyHigh = 0 },
+		func(rt *rig) { rt.g.RNICs[1].Device = rt.g.RNICs[0].Device },
+		func(rt *rig) { rt.g.Endpoints[2].PCIeBDF = "00000000:18:00.0" },
 		func(rt *rig) { rt.eng.Cfg.IdleGateCommand = "/missing/hostping_gate" },
 	} {
 		rt := collectiveRig(t, "")
@@ -158,5 +166,30 @@ func TestCollectiveRefusals(t *testing.T) {
 		if _, err := rt.collectiveStress(t.Context(), rt.host.calibrateGate()); err == nil {
 			t.Fatal("invalid collective request accepted")
 		}
+	}
+}
+
+func TestCollectiveRebalancesLastGPU(t *testing.T) {
+	rt := collectiveRig(t, "compute_mode:gpu1;compute_mode:gpu3;compute_mode:gpu5;contention:pcie.gpu7")
+	rep, err := rt.collectiveStress(t.Context(), rt.host.calibrateGate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Collective.Skipped) != 0 || len(rep.Causes) != 4 {
+		t.Fatalf("lost GPU paths: skipped=%v causes=%v", rep.Collective.Skipped, rep.Causes)
+	}
+	seen := map[[2]string]bool{}
+	for _, r := range rep.Collective.Rounds {
+		nics, gpus := map[string]bool{}, map[string]bool{}
+		for _, p := range r.Paths {
+			k := [2]string{p.RNIC, p.Endpoint}
+			if seen[k] || nics[p.RNIC] || gpus[p.Endpoint] || p.Asymmetric != (p.Endpoint == "gpu7") {
+				t.Fatalf("invalid round %+v", r)
+			}
+			seen[k], nics[p.RNIC], gpus[p.Endpoint] = true, true, strings.HasPrefix(p.Endpoint, "gpu")
+		}
+	}
+	if len(seen) != len(rep.Paths) {
+		t.Errorf("covered %d/%d", len(seen), len(rep.Paths))
 	}
 }

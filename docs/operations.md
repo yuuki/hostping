@@ -176,7 +176,9 @@ The unit runs `hostping` as root. What it uses, and why:
 
 **Memlock.** Neither the Go nor the Zig side raises `RLIMIT_MEMLOCK`. A memory
 loopback probe registers two host buffers of `max(--large-msg, 4 KiB)` each:
-512 KiB at the default and 32 MiB at the 16 MiB cap. Probes run one at a time.
+512 KiB at the default and 32 MiB at the 16 MiB cap. The ordinary sweep
+registers one path at a time. See [collective stress](#collective-stress-on-a-drained-host)
+for concurrent requirements.
 The mutual probe registers a small buffer per RNIC, about 0.5 MiB at the
 4 KiB `--mutual-msg` cap.
 
@@ -282,8 +284,11 @@ two registered buffer regions per stream. At the default message size, eight
 streams need 4 MiB of buffer space in addition to QPs and runtime contexts.
 
 ```sh
-# Try the comparison without hardware
+# Check the simulation before touching hardware. Expect 10 findings for
+# rnic0 out of 40 measured paths, then 4 for gpu7 out of 28.
 hostpingctl diagnose --sim --collective-stress --fault contention:pcie.rnic0
+hostpingctl diagnose --sim --collective-stress \
+  --fault 'compute_mode:gpu1;compute_mode:gpu3;compute_mode:gpu5;contention:pcie.gpu7'
 
 # On a drained host with at least two usable RNICs
 hostpingctl diagnose --collective-stress --report-format=json > stress.json
@@ -291,13 +296,38 @@ jq '.collective.rounds[].paths[] | select(.asymmetric)' stress.json
 jq '.collective.rounds[] | {distance, shared_links}' stress.json
 ```
 
+Use `--collective-stress=false` or omit the flag to disable the mode.
+A space-separated boolean such as `--collective-stress false` is rejected,
+as are other positional arguments and `--fault` without `--sim` in
+`diagnose` and `once`. Stress requires `0 < --thp-low < 1`,
+`0 < --cpu-busy-high <= 1` and `0 <= --pfc-high <= 1`. Use a distinct
+verbs device per RNIC and a distinct PCI address per GPU in a topology file.
+
 The command checks RNICs, GPUs and CPU load before the solo sweep, again
 before synchronized traffic and after the last round. These checks refresh
 GPU readings even inside `--gpu-util-interval`. If set, `--idle-gate-command`
 must also approve both phases. Busy or unknown idle state, no usable
 multi-RNIC round, failed concurrent probes or excessive start skew cause a
 nonzero exit without a stress report. A workload that starts and stops
-between checks can still distort results.
+between checks can still distort results. Both RX and TX counters must be
+readable from the same source across each interval. CPU counters must
+advance on each monitored node with CPUs. A readable empty CPU list
+identifies a memory-only node.
+
+For a live validation, save `hostpingctl version`, `hostpingctl topology` and
+an ordinary idle diagnosis before running stress. Verify the expected
+GPU and memory paths. Run stress several times, saving JSON and stderr
+separately. Each report has its own solo sweep for the denominator.
+Compare the log's `solo`, `concurrent`, `compared` and `skipped` counts.
+A zero `compared` count gives no asymmetry verdict. A consistent loss on
+a shared link can be visible in the ratios even with zero advisories.
+
+`CollectiveRound: InsufficientOverlap` means a poller observed no peer
+WRITE completion during a block. `StartSkew` means late sampling and
+`RoundTimeout` is the round deadline. Check CPU availability and scheduling
+before repeating, especially with very few iterations. A path-specific
+`Timeout` identifies a WRITE whose completion timed out. See
+[how the overlap check works](design.md#collective-stress).
 
 Check `skipped_endpoints` and `collective.skipped` before interpreting a
 partial mesh. See [how rounds are formed](design.md#collective-stress) and

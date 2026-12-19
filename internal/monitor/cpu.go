@@ -36,6 +36,8 @@ import (
 type CPUTicks struct {
 	Busy  uint64
 	Total uint64
+	// Only an explicitly empty, readable cpulist proves a memory-only node.
+	MemoryOnly bool
 }
 
 // CPUSampler is an optional Sampler extension: CPU returns the cumulative CPU
@@ -60,12 +62,12 @@ func ReadCPUFrom(procroot, sysroot string) (map[int]CPUTicks, error) {
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := nodeCPUs(sysroot)
-	if err != nil {
+	nodes, err := sysfs.Nodes(sysroot)
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
 	out := map[int]CPUTicks{}
-	if nodes == nil {
+	if len(nodes) == 0 {
 		var t CPUTicks
 		for _, c := range perCPU {
 			t.Busy += c.Busy
@@ -74,15 +76,18 @@ func ReadCPUFrom(procroot, sysroot string) (map[int]CPUTicks, error) {
 		out[0] = t
 		return out, nil
 	}
-	for n, cpus := range nodes {
-		var t CPUTicks
-		for _, c := range cpus {
+	for _, n := range nodes {
+		if n.ParseErr != nil {
+			return nil, fmt.Errorf("%s cpulist: %w", n.Name, n.ParseErr)
+		}
+		t := CPUTicks{MemoryOnly: n.ReadErr == nil && len(n.CPUs) == 0}
+		for _, c := range n.CPUs {
 			if v, ok := perCPU[c]; ok {
 				t.Busy += v.Busy
 				t.Total += v.Total
 			}
 		}
-		out[n] = t
+		out[n.ID] = t
 	}
 	return out, nil
 }
@@ -133,30 +138,6 @@ func readProcStat(path string) (map[int]CPUTicks, error) {
 	return out, nil
 }
 
-// nodeCPUs maps every NUMA node under sysroot to its CPUs; nil when sysfs has
-// no NUMA nodes. A node whose cpulist cannot be read has no CPUs (its load
-// is zero, never an error); one whose cpulist is malformed is an error.
-func nodeCPUs(sysroot string) (map[int][]int, error) {
-	nodes, err := sysfs.Nodes(sysroot)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out map[int][]int
-	for _, n := range nodes {
-		if n.ParseErr != nil {
-			return nil, fmt.Errorf("%s cpulist: %w", n.Name, n.ParseErr)
-		}
-		if out == nil {
-			out = map[int][]int{}
-		}
-		out[n.ID] = n.CPUs
-	}
-	return out, nil
-}
-
 // cpuNodes maps each NUMA node the graph places an RNIC or endpoint on to its
 // CPU package. A node the graph does not know carries no path, so its load is
 // not tracked.
@@ -175,12 +156,13 @@ func cpuNodes(g topology.Graph) map[int]int {
 
 // pollCPU reads the CPU load of every NUMA node the graph knows over the
 // interval since the previous poll. It returns nil loads and known when the
-// sampler has no CPU signal. A failed read, or a read right after one, gives
+// sampler has no CPU signal, except under collective stress which requires
+// usable deltas on every CPU node. A failed read, or a read right after one, gives
 // no loads and known false: unknown load is neither idle nor busy.
 func (m *Monitor) pollCPU(ctx context.Context) ([]model.CPULoad, bool) {
 	cs, ok := m.Sampler.(CPUSampler)
 	if !ok {
-		return nil, true
+		return nil, !m.Cfg.CollectiveStress
 	}
 	cur, err := cs.CPU(ctx)
 	if err != nil {
@@ -206,10 +188,13 @@ func (m *Monitor) pollCPU(ctx context.Context) ([]model.CPULoad, bool) {
 	for numa, socket := range cpuNodes(m.Graph) {
 		c, okc := cur[numa]
 		p, okp := prev[numa]
-		if !okc || !okp {
+		if c.MemoryOnly && p.MemoryOnly {
 			continue
 		}
-		if c.Total <= p.Total || c.Busy < p.Busy {
+		if !okc || !okp || c.Total <= p.Total || c.Busy < p.Busy || c.MemoryOnly != p.MemoryOnly {
+			if m.Cfg.CollectiveStress {
+				return nil, false
+			}
 			// No CPU, or a counter that went backwards (CPU hotplug):
 			// nothing measured on this node.
 			continue
@@ -226,5 +211,5 @@ func (m *Monitor) pollCPU(ctx context.Context) ([]model.CPULoad, bool) {
 		})
 	}
 	sort.Slice(loads, func(i, j int) bool { return loads[i].NUMA < loads[j].NUMA })
-	return loads, true
+	return loads, len(loads) > 0 || !m.Cfg.CollectiveStress
 }
