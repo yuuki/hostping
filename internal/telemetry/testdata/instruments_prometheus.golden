@@ -2,6 +2,8 @@
 # TYPE hostping_build_info gauge
 # HELP hostping_bus_utilization Intra-host bus utilization
 # TYPE hostping_bus_utilization gauge
+# HELP hostping_collective_contention_timestamp_seconds Unix end time of a collective run reporting asymmetric contention
+# TYPE hostping_collective_contention_timestamp_seconds gauge
 # HELP hostping_cpu_busy CPU busy fraction of a NUMA node over the monitor poll interval, from /proc/stat
 # TYPE hostping_cpu_busy gauge
 # HELP hostping_diagnosis_count_total Root-cause diagnoses emitted

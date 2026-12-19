@@ -41,7 +41,7 @@ type CalibrateResult struct {
 // errHostBusy is an idle gate's answer when the host is loaded right now.
 var errHostBusy = errors.New("host is not idle")
 
-// idleGate decides whether calibration may run, and whether a finished run
+// idleGate decides whether a maintenance run may start and whether it
 // may be kept.
 type idleGate interface {
 	// before returns the request for the next idle-mode run, an error

@@ -170,6 +170,7 @@ comptime {
     verifyLayout(MutualReq, c.hostping_mutual_req, "hostping_mutual_req");
     verifyLayout(MutualRes, c.hostping_mutual_res, "hostping_mutual_res");
     verifyLayout(UdReply, c.hostping_ud_reply, "hostping_ud_reply");
+    verifyConst("HOSTPING_COLLECTIVE_MAX_STREAMS", @import("collective.zig").max_streams, c.HOSTPING_COLLECTIVE_MAX_STREAMS);
     verifyConst("HOSTPING_UD_MAX_EPS", UD_MAX_EPS, c.HOSTPING_UD_MAX_EPS);
     verifyConst("HOSTPING_MUTUAL_RC", MUTUAL_RC, c.HOSTPING_MUTUAL_RC);
     verifyConst("HOSTPING_MUTUAL_UD", MUTUAL_UD, c.HOSTPING_MUTUAL_UD);

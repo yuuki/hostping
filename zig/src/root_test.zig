@@ -2,6 +2,7 @@ const std = @import("std");
 
 test {
     _ = @import("abi.zig");
+    _ = @import("collective.zig");
     _ = @import("sim.zig");
     _ = @import("gdr.zig");
     _ = @import("loopbuf.zig");

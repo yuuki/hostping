@@ -190,6 +190,45 @@
       ]
     }
   ],
+  "collective": {
+    "rounds": [
+      {
+        "distance": "remote_mem",
+        "paths": [
+          {
+            "rnic": "rnic0",
+            "endpoint": "mem1",
+            "link_ids": [
+              "rp.0",
+              "upi.0"
+            ],
+            "bandwidth_bps": 80000000000,
+            "small_lat_ns_p50": 2400,
+            "bandwidth_ratio": 0.5,
+            "latency_ratio": 2,
+            "peer_bandwidth_ratio": 0.9,
+            "peer_latency_ratio": 1.1,
+            "asymmetric": true
+          }
+        ],
+        "shared_links": [
+          {
+            "id": "upi.0",
+            "paths": 4,
+            "bandwidth_ratio": 0.9,
+            "latency_ratio": 1.1
+          }
+        ]
+      }
+    ],
+    "skipped": [
+      {
+        "rnic": "rnic1",
+        "endpoint": "gpu1",
+        "reason": "no concurrent peer"
+      }
+    ]
+  },
   "drift": {
     "stable": 38,
     "drifted": 1,

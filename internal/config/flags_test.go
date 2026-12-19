@@ -725,3 +725,19 @@ func TestParseCapacityErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestFlagsGoldenDiagnose(t *testing.T) {
+	cfg, fs := newFlagSet(t)
+	if fs.Lookup("collective-stress") != nil {
+		t.Fatal("maintenance mode leaked into the shared flags")
+	}
+	cfg.RegisterDiagnoseFlags(fs)
+	f := fs.Lookup("collective-stress")
+	checkGolden(t, "diagnose.golden", f.Name+" | "+f.DefValue+" | "+f.Usage+"\n")
+	if cfg.CollectiveStress {
+		t.Fatal("stress enabled by default")
+	}
+	if err := cfg.Parse(fs, []string{"--collective-stress"}); err != nil || !cfg.CollectiveStress {
+		t.Fatalf("stress=%t, err=%v", cfg.CollectiveStress, err)
+	}
+}

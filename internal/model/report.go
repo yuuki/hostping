@@ -60,6 +60,8 @@ type Report struct {
 	// report was made (--pcie-interval), suspects included; empty without
 	// one.
 	PCIeLinks []PCIeLinkFinding `json:"pcie_links,omitempty"`
+	// Collective is the optional maintenance run of hostpingctl diagnose.
+	Collective *CollectiveSummary `json:"collective,omitempty"`
 	// Drift is the state of the paths against their own idle history after
 	// this run; nil unless the run is a confirmed idle-trigger run of a
 	// daemon with --drift-tracking. It is advisory: no path status, link

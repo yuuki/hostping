@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/yuuki/hostping/internal/config"
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/topology"
 )
@@ -320,5 +321,34 @@ func TestReadGPUsFallsBackToDRM(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("gpu %d: got %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestCollectiveRequiresBothByteCounters(t *testing.T) {
+	stubEthtool(t, noEthtool)
+	const port = "class/infiniband/dev0/ports/1/"
+	const net = "class/net/eth0/statistics/"
+	cfg := config.Defaults()
+	cfg.CollectiveStress = true
+	g := topology.Graph{RNICs: []model.RNIC{{ID: "rnic0", Device: "dev0", Netdev: "eth0", LineRate: 200e9}}}
+	for _, name := range []string{port + "counters/port_rcv_data", port + "counters/port_xmit_data", net + "rx_bytes", net + "tx_bytes"} {
+		root := t.TempDir()
+		mkFile(t, root, port+"link_layer", "InfiniBand")
+		mkFile(t, root, name, "22")
+		m := New(cfg, g, sysrootSampler{root: root})
+		if _, err := m.Poll(t.Context()); err == nil {
+			t.Errorf("accepted only %s", name)
+		}
+	}
+	root := t.TempDir()
+	mkFile(t, root, net+"rx_bytes", "0")
+	mkFile(t, root, net+"tx_bytes", "0")
+	m := New(cfg, g, sysrootSampler{root: root})
+	if _, err := m.Poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	mkIBPort(t, root, "dev0", "1")
+	if _, err := m.Poll(t.Context()); err == nil {
+		t.Fatal("accepted changed byte counter source")
 	}
 }

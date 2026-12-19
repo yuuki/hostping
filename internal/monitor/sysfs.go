@@ -85,13 +85,17 @@ func ReadRNICSysfsFrom(ctx context.Context, sysroot string, n model.RNIC) (model
 	ibRx, ibRxOK := sysfs.ReadUint64OK(filepath.Join(base, "port_rcv_data"))
 	ibTx, ibTxOK := sysfs.ReadUint64OK(filepath.Join(base, "port_xmit_data"))
 	usedIB := ibRxOK || ibTxOK
+	c.BytesIncomplete = !ibRxOK || !ibTxOK
 	if usedIB {
 		c.RxBytes = ibRx * 4
 		c.TxBytes = ibTx * 4
 	} else if n.Netdev != "" {
 		st := filepath.Join(sysroot, "class/net", n.Netdev, "statistics")
-		c.RxBytes, _ = sysfs.ReadUint64OK(filepath.Join(st, "rx_bytes"))
-		c.TxBytes, _ = sysfs.ReadUint64OK(filepath.Join(st, "tx_bytes"))
+		var rxOK, txOK bool
+		c.RxBytes, rxOK = sysfs.ReadUint64OK(filepath.Join(st, "rx_bytes"))
+		c.TxBytes, txOK = sysfs.ReadUint64OK(filepath.Join(st, "tx_bytes"))
+		c.NetdevBytes = true
+		c.BytesIncomplete = !rxOK || !txOK
 	}
 	if v, ok := sysfs.ReadUint64OK(filepath.Join(base, "port_xmit_discards")); ok {
 		addDrop(&c, "port_xmit_discards", v)
@@ -143,7 +147,7 @@ func ReadRNICSysfsFrom(ctx context.Context, sysroot string, n model.RNIC) (model
 			c.DropGap += ", " + ethtoolWhy
 		}
 	}
-	if !usedIB && c.RxBytes == 0 && c.TxBytes == 0 && c.TxPauseDurationUs == 0 {
+	if !usedIB && c.BytesIncomplete && c.RxBytes == 0 && c.TxBytes == 0 && c.TxPauseDurationUs == 0 {
 		return c, errors.New("no RNIC counters readable for " + n.Device)
 	}
 	return c, nil

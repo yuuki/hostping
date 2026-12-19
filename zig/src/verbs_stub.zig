@@ -30,6 +30,10 @@ pub fn loopbackVerbs(_: []const u8, _: i32, gpu_index: i32, gpu_bdf: []const u8,
     return error.NoDevice;
 }
 
+pub fn collectiveVerbs(_: []const @import("abi.zig").LoopbackReq, _: []LoopResult, _: *usize) !void {
+    return error.NoDevice;
+}
+
 pub fn mutualVerbsRc(_: []const u8, _: []const u8, _: u32, _: u32, _: u32) !MutualResult {
     return error.NoDevice;
 }

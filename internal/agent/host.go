@@ -41,7 +41,7 @@ type host interface {
 	// rnics; nil when the schedule cannot run, which it has then logged.
 	// lossIsDrop is whether a lost probe is a dropped packet there.
 	mutualTransport(rnics []model.RNIC, logf func(string, ...any)) (tr mutual.Transport, lossIsDrop bool)
-	// calibrateGate is the idle gate of hostpingctl calibrate.
+	// calibrateGate checks idle state for calibration and collective stress.
 	calibrateGate() idleGate
 }
 

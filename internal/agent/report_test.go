@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -203,5 +204,27 @@ func TestRunOnceWritesReportFile(t *testing.T) {
 	}
 	if strings.Count(string(data), "\n") != 1 || !json.Valid(bytes.TrimSpace(data)) {
 		t.Fatalf("report file is not one JSON line:\n%s", data)
+	}
+}
+
+func TestCollectiveLogScopesVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		peer float64
+		want string
+	}{
+		{0, "no comparable paths (solo=3 concurrent=2 compared=0 skipped=1 asymmetric=0"},
+		{.5, "no asymmetry detected (solo=3 concurrent=2 compared=2 skipped=1 asymmetric=0"},
+	} {
+		p := model.CollectivePath{BandwidthRatio: .5, PeerBandwidthRatio: tc.peer}
+		rep := model.Report{Paths: make([]model.PathMeasurement, 3), Collective: &model.CollectiveSummary{
+			Rounds:  []model.CollectiveRound{{Paths: []model.CollectivePath{p, p}}},
+			Skipped: []model.CollectiveSkip{{Reason: "no concurrent peer"}},
+		}}
+		var log strings.Builder
+		r := testReporter(t, config.ReportFormatNone, "", io.Discard)
+		r.logf = func(format string, args ...any) { fmt.Fprintf(&log, format, args...) }
+		if err := r.emit(rep); err != nil || !strings.Contains(log.String(), tc.want) || strings.Contains(log.String(), "no intra-host bottleneck") {
+			t.Errorf("log=%q err=%v", log.String(), err)
+		}
 	}
 }

@@ -78,6 +78,37 @@ such a link has `"trigger":"pcie_link"` and holds only the paths of the RNICs
 it swept. See
 [Passive PCIe link monitoring](design.md#passive-pcie-link-monitoring).
 
+### Collective report
+
+Only `hostpingctl diagnose --collective-stress` adds `collective`. The
+top-level `paths`, `links` and `abnormal_rnics` retain the solo verdicts.
+Each entry in `collective.rounds` lists the communication `distance` and
+the `paths` measured together. Join a path to its solo row by `rnic` and
+`endpoint`.
+
+- `bandwidth_bps` and `small_lat_ns_p50` are the concurrent measurements.
+  `bandwidth_ratio` and `latency_ratio` divide them by the corresponding
+  solo values. A bandwidth ratio of 0.6 means a 40% loss. A latency ratio
+  of 1.5 means a 50% increase.
+- `peer_bandwidth_ratio` and `peer_latency_ratio` are the reference medians
+  when a comparison is possible. `asymmetric: true` adds one advisory
+  `collective_contention` to `causes`. See the [thresholds](design.md#collective-stress).
+- `link_ids` names the path's hops. The round's `shared_links` groups paths
+  by hop `id` for hops with at least two paths, giving the count in `paths`
+  and median ratios. These changes can reflect contention anywhere along
+  those paths. They do not measure hop utilization.
+- `collective.skipped` gives a reason for each solo path without a concurrent
+  measurement. Paths missing from the solo sweep remain in `skipped_endpoints`.
+
+The ratios appear only in JSON. Existing path gauges keep the solo values.
+The diagnosis counter includes one advisory per asymmetric path. With
+telemetry enabled, a run with any such path also writes a single
+`hostping.collective.contention_timestamp` sample. The bundled alert uses
+the distinct run end times observed in 30 minutes, since each CLI invocation
+starts its counters from zero. Preserve the same job and instance labels
+across runs. A short-lived process may exit before Prometheus scrapes the
+result. Keep the JSON reports as the record of each maintenance run.
+
 ### Drift section
 
 With `--drift-tracking`, the report of every confirmed idle-trigger run of
@@ -180,6 +211,7 @@ agent from one with nothing to report. See
 | `hostping.monitor.poll.errors` | counter | — | Monitor polls that returned an error (counters or GPU state unreadable). 0 from start-up |
 | `hostping.monitor.last_poll_timestamp` | gauge (s) | — | Unix time of the last monitor poll that completed without error |
 | `hostping.monitor.host_idle` | gauge (0/1) | — | 1 when the last clean poll found the host idle, 0 when busy or unclassified. Unlike `hostping.host.idle`, follows every poll rather than the last report |
+| `hostping.collective.contention_timestamp` | gauge (s) | `code`, `confidence` | Unix end time of a stress run with a `collective_contention` finding. Absent on ordinary runs and runs without this finding. |
 | `hostping.diagnosis.count` | counter | `code`, `confidence` | Root-cause events: one per cause of every report, the passive reports of `--pcie-interval` included |
 | `hostping.build.info` | gauge | `version`, `commit`, `zig`, `go` | Always 1; names the running build. Exported from start-up, before any run |
 | `hostping.rnic.info` | gauge | `rnic`, `device`, `pcie_bdf`, `netdev`, `link_layer`, `fabric`, `socket`, `numa` | Always 1, one series per RNIC; maps the `rnic` ID the other series carry to the IB device name (`mlx5_N`), PCI address, netdev, port link layer (`Ethernet`/`InfiniBand`), mutual-probe pairing key (`fabric`, e.g. `v4:10.0.0.0`) and NUMA placement. An identifier discovery could not read is `unknown`. Exported from start-up; RNICs dropped by `--exclude-rnic` have none |

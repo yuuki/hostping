@@ -16,6 +16,8 @@ const pcieGen4 = "16.0 GT/s PCIe"
 
 // World is an intra-host network with optional faults for loopback/mutual simulation.
 type World struct {
+	// Contention slows only synchronized WRITEs traversing these links.
+	Contention  map[string]bool
 	Graph       topology.Graph
 	Bases       map[model.Distance]baseline.PathBaseline
 	LinkBW      map[string]uint64 // remaining hop bandwidth
@@ -70,6 +72,7 @@ const (
 
 func New(g topology.Graph) *World {
 	w := &World{
+		Contention:   map[string]bool{},
 		Graph:        g,
 		Bases:        baseline.Defaults(0),
 		LinkBW:       map[string]uint64{},
@@ -107,6 +110,7 @@ func New(g topology.Graph) *World {
 
 // ApplyFault parses CLI/test fault specs:
 //
+//	contention:pcie.rnic0 (collective stress only)
 //	rnic_pcie:rnic0
 //	gpu_pcie:gpu0
 //	mem:mem0
@@ -157,6 +161,13 @@ func (w *World) ApplyFault(spec string) error {
 // world. Two kinds may share a body and stay distinct names: mem_flap is mem
 // as the monitor sees it, gpu_pcie is rnic_pcie on a GPU link.
 var faults = map[string]func(w *World, arg string) error{
+	"contention": func(w *World, id string) error {
+		if _, ok := w.Graph.Link(id); !ok {
+			return fmt.Errorf("contention: no link %q in topology %s", id, w.Graph.Name)
+		}
+		w.Contention[id] = true
+		return nil
+	},
 	"rnic_pcie": downtrain,
 	"gpu_pcie":  downtrain,
 	"aer":       aerFault,
@@ -475,8 +486,22 @@ func (w *World) Loopback(rnic, endpoint string, small, large uint32) (model.Path
 	if !ok {
 		return model.PathMeasurement{}, fmt.Errorf("no path %s -> %s", rnic, endpoint)
 	}
-	bw := w.PathBW(p)
-	host := w.PathLatNs(p)
+	return w.measure(p, small, large, w.PathBW(p), w.PathLatNs(p)), nil
+}
+
+// CollectiveValues models the same simultaneous load for every stream.
+// A contention fault affects only this phase, once per affected path.
+func (w *World) CollectiveValues(p model.Path) (bw, latency uint64) {
+	bw, latency = w.PathBW(p), w.PathLatNs(p)
+	for _, id := range p.LinkIDs {
+		if w.Contention[id] {
+			return bw / 2, latency + simExtraLatNs
+		}
+	}
+	return bw, latency
+}
+
+func (w *World) measure(p model.Path, small, large uint32, bw, host uint64) model.PathMeasurement {
 	tproc := baseline.TprocNs
 	if host >= tproc {
 		host -= tproc
@@ -484,14 +509,14 @@ func (w *World) Loopback(rnic, endpoint string, small, large uint32) (model.Path
 	smallLat := LatencyNs(tproc, host, uint64(small), bw)
 	largeLat := LatencyNs(tproc, host, uint64(large), bw)
 	return model.PathMeasurement{
-		RNIC:          rnic,
-		Endpoint:      endpoint,
+		RNIC:          p.RNIC,
+		Endpoint:      p.Endpoint,
 		SmallLatNsP50: smallLat,
 		SmallLatNsP99: P99FromP50(smallLat),
 		LargeLatNsP50: largeLat,
 		BandwidthBPS:  BandwidthBPS(uint64(large), largeLat, smallLat),
-		Verbs:         w.Verbs(endpoint),
-	}, nil
+		Verbs:         w.Verbs(p.Endpoint),
+	}
 }
 
 // Verbs is the setup verb time a loopback probe to endpoint reports, from
