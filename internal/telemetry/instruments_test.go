@@ -393,3 +393,41 @@ func TestInstrumentsMatchMetricsDoc(t *testing.T) {
 		}
 	}
 }
+
+func TestPCIeSuccessiveScrapes(t *testing.T) {
+	reg := promclient.NewRegistry()
+	exp, err := prometheus.New(prometheus.WithRegisterer(reg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(exp))
+	tel := newFullTelemetry(t, provider)
+	handler := promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
+	step := func(sampled bool, errors []model.PCIeLinkErrors, total, valid, budget string) {
+		t.Helper()
+		tel.RecordPCIe(t.Context(), &model.PCIePassive{Sampled: sampled, Errors: errors})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		for metric, want := range map[string]string{"errors_total": total, "aer_valid": valid, "error_budget_valid": budget} {
+			found := false
+			for _, line := range strings.Split(rec.Body.String(), "\n") {
+				if strings.HasPrefix(line, "hostping_pcie_link_"+metric+"{") && strings.Contains(line, `link="pcie.gpu3"`) && !strings.Contains(line, "uncorrectable") && strings.HasSuffix(line, " "+want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("%s want %s, scrape:\n%s", metric, want, rec.Body.String())
+			}
+		}
+	}
+	delta := func(n uint64, b float64) []model.PCIeLinkErrors {
+		return []model.PCIeLinkErrors{{Link: "pcie.gpu3", Correctable: n, BudgetPerMinute: b}}
+	}
+	step(true, delta(17, 15.36), "17", "1", "1")
+	step(false, nil, "17", "1", "1")
+	step(true, nil, "17", "0", "0") // loss
+	step(true, nil, "17", "0", "0") // baseline
+	step(true, delta(1, 0), "18", "1", "0")
+	step(true, nil, "18", "0", "0") // reset
+	step(true, delta(0, 15.36), "18", "1", "1")
+}

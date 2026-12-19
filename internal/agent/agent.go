@@ -243,6 +243,7 @@ func Run(cfg config.Config) error {
 	ps.restore(rt.eng, rt.mon)
 	d := &daemon{rig: rt, loop: loop, tel: tel, live: live, rp: rp, ps: ps, drift: dt, gate: newSchedGate(cfg, logging.Infof), passive: newPassiveWatch(cfg, g, logging.Infof), now: rt.mon.Now}
 	if d.passive != nil {
+		rt.mon.ObservePCIe = d.passive.observe
 		rt.mon.PCIeNeed = d.passive.need
 	}
 	defer ps.shutdown(rt.eng, &d.pending)
@@ -312,7 +313,6 @@ func (d *daemon) tick(ctx context.Context) bool {
 		// report puts the passive one off here too, but not for long: only
 		// a poll that succeeds settles it, and nothing says when one will.
 		d.tel.RecordPCIe(ctx, dec.PCIe)
-		d.passive.observe(dec.PCIe)
 		if !d.pending.held || d.now().Sub(d.heldAt) >= passiveHoldLimit {
 			d.reportPassive(ctx, dec)
 		}
@@ -326,7 +326,6 @@ func (d *daemon) tick(ctx context.Context) bool {
 	}
 	d.tel.RecordRates(ctx, dec.Rates)
 	d.tel.RecordPCIe(ctx, dec.PCIe)
-	d.passive.observe(dec.PCIe)
 	if d.loop != nil {
 		if ms, ready := d.loop.Snapshot(); ready {
 			d.tel.RecordMutual(ctx, ms)

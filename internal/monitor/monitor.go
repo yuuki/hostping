@@ -129,6 +129,9 @@ type Monitor struct {
 	// the CPU signal cannot be read, so the failure is logged once.
 	cpuPrev   map[int]CPUTicks
 	cpuFailed bool
+	// ObservePCIe receives each delivered reading before PCIeNeed is consulted,
+	// including readings delivered with a poll error.
+	ObservePCIe func(*model.PCIePassive)
 	// PCIeNeed, when set, names the PCIe links whose passive finding asks
 	// for a probe: the daemon's standing passive causes and suspects. With
 	// --pcie-probe-interval a link it names starts a pcie_link run on a host
@@ -308,7 +311,7 @@ func (m *Monitor) Poll(ctx context.Context) (Decision, error) {
 	hostIdle := rn.ready && rn.host.idle() && gpuIdle && !gpuUnknown && !cpuUnknown
 	idleKnown := rn.ready && !gpuUnknown && classified && len(rn.unread) == 0 && !cpuUnknown
 	d := Decision{BusyRNICs: rn.busy, Rates: rn.rates, HostIdle: hostIdle, DropDelta: rn.drops, Ready: rn.ready, IdleKnown: idleKnown, UnreadCounters: rn.unread, BytesReset: rn.bytesReset, BusyGPUs: busyGPUs, GPUComputeMode: modes, CPUUnknown: cpuUnknown, PCIe: passive}
-	m.deliveredPCIe()
+	m.deliveredPCIe(passive)
 	if !rn.ready {
 		return d, nil
 	}

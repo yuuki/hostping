@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -77,8 +78,12 @@ type Telemetry struct {
 	lastPoll     metric.Float64Gauge
 	monIdle      metric.Int64Gauge
 
-	pcieErrors metric.Int64Counter
-	pcieBudget metric.Float64Gauge
+	pcieErrors  metric.Int64Counter
+	pcieBudget  metric.Float64Gauge
+	pcieValid   metric.Int64Gauge
+	budgetValid metric.Int64Gauge
+	pcieMu      sync.Mutex
+	lastAER     map[string]bool
 }
 
 // serviceName is the OpenTelemetry service.name of both binaries. The
@@ -467,6 +472,8 @@ func (t *Telemetry) initLivenessInstruments() error {
 	// saying idle on a host that turned busy and has not been diagnosed since.
 	// A staleness alert needs the monitor's current view.
 	gauges := []instrument[metric.Int64Gauge]{
+		{&t.pcieValid, "hostping.pcie.link.aer_valid", "", "1 if at least one end supplied an AER delta on the latest passive sample, 0 otherwise"},
+		{&t.budgetValid, "hostping.pcie.link.error_budget_valid", "", "1 if the latest passive sample supplied an AER delta and a budget, 0 otherwise"},
 		{&t.monIdle, "hostping.monitor.host_idle", "", "1 when the last clean monitor poll found the host idle, 0 when busy or unclassified"},
 	}
 	if err := newInstruments(timestamps, t.meter.Float64Gauge); err != nil {
@@ -932,14 +939,34 @@ func (t *Telemetry) RecordPCIe(ctx context.Context, p *model.PCIePassive) {
 	if t == nil || p == nil || !p.Sampled {
 		return
 	}
+	// Synchronous gauges retain the last value. Invalidate missing links
+	// once, without resetting their counters or inventing a zero budget.
+	t.pcieMu.Lock()
+	defer t.pcieMu.Unlock()
+	current := make(map[string]bool, len(p.Errors))
 	for _, e := range p.Errors {
-		link := attribute.String("link", orUnknown(e.Link))
+		name := orUnknown(e.Link)
+		current[name] = true
+		link := attribute.String("link", name)
+		t.pcieValid.Record(ctx, 1, metric.WithAttributes(link))
+		var valid int64
 		t.pcieErrors.Add(ctx, countValue(e.Correctable), metric.WithAttributes(link, attribute.String("severity", PCIeCorrectable)))
 		t.pcieErrors.Add(ctx, countValue(e.Uncorrectable), metric.WithAttributes(link, attribute.String("severity", PCIeUncorrectable)))
 		if e.BudgetPerMinute > 0 {
+			valid = 1
 			t.pcieBudget.Record(ctx, e.BudgetPerMinute, metric.WithAttributes(link))
 		}
+
+		t.budgetValid.Record(ctx, valid, metric.WithAttributes(link))
 	}
+	for name := range t.lastAER {
+		if !current[name] {
+			opts := metric.WithAttributes(attribute.String("link", name))
+			t.pcieValid.Record(ctx, 0, opts)
+			t.budgetValid.Record(ctx, 0, opts)
+		}
+	}
+	t.lastAER = current
 }
 
 // countValue is a counter delta as the int64 an OpenTelemetry counter takes,

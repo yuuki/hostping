@@ -731,7 +731,10 @@ func (m *Monitor) pollPCIe(ctx context.Context, now time.Time) *model.PCIePassiv
 
 // deliveredPCIe marks the passive reading of the poll that just returned as
 // handed on, so its error deltas are not handed on again.
-func (m *Monitor) deliveredPCIe() {
+func (m *Monitor) deliveredPCIe(passive *model.PCIePassive) {
+	if m.ObservePCIe != nil && passive != nil {
+		m.ObservePCIe(passive)
+	}
 	m.pciePending, m.pcieSampled = nil, false
 }
 
@@ -742,7 +745,7 @@ func (m *Monitor) failedPoll(ctx context.Context, passive *model.PCIePassive) De
 	if passive == nil || ctx.Err() != nil {
 		return Decision{}
 	}
-	m.deliveredPCIe()
+	m.deliveredPCIe(passive)
 	return Decision{PCIe: passive}
 }
 

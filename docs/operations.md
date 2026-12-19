@@ -909,6 +909,7 @@ host. Notation:
 | `hostping_rnic_throughput_bit_per_second`, `hostping_rnic_pause_duration_ratio`, `hostping_rnic_drop_delta` | ≤ 3 R | `rnic` |
 | `hostping_cpu_busy` | ≤ N | `numa` × `socket`: one per NUMA node with an RNIC or memory endpoint (N) |
 | `hostping_pcie_link_errors_total` | 2 Q | `link` × `severity` (`correctable`, `uncorrectable`): Q is the PCIe links read passively that have AER counters, at most one per RNIC, GPU, root port and switch; 0 without `--pcie-interval` |
+| `hostping_pcie_link_aer_valid`, `hostping_pcie_link_error_budget_valid` | 2 Q | `link`, from the first AER delta |
 | `hostping_pcie_link_error_budget` | ≤ Q | `link`; only links whose negotiated speed and width read |
 | `hostping_endpoint_skipped` | 2 | `kind` |
 | `hostping_diagnosis_count_total` | D ≤ 30 | `code` × `confidence`: only the pairs the analyzer emits (24 codes, most at one confidence; `pcie_link_errors` only with `--pcie-interval`) |
@@ -924,7 +925,7 @@ host. Notation:
 Per host:
 
 ```
-series ≈ 11 P_gpu + 10 P_mem + 3 L + U + 3 M + 5 R + 2 E + K + S + N + 50 + D + T + G + 3 Q
+series ≈ 11 P_gpu + 10 P_mem + 3 L + U + 3 M + 5 R + 2 E + K + S + N + 50 + D + T + G + 5 Q
 ```
 
 U ≤ L is the number of links with a utilization source. The Prometheus client
@@ -959,7 +960,7 @@ Worked example: the Fig.2 host of `--sim`.
 - N = 0, because no CPU load is read.
 - G = 0, because no `--idle-gate-command` is set.
 - Q = 0, because `--pcie-interval` is off. With it the simulated host reads
-  its 12 RNIC and GPU links, for 36 more series.
+  its 12 RNIC and GPU links, for 60 more series.
 
 ```
 11 × 32 + 10 × 8 + 3 × 23 + 0 + 3 × 6 + 5 × 4 + 2 × 10 + 10 + 0 + 0 + 50 + D + T
@@ -1012,7 +1013,7 @@ When series appear and disappear:
   - `hostping_pcie_link_errors_total` for a link none of whose ends has AER
     counters, or has not been differenced yet, and
     `hostping_pcie_link_error_budget` for a link whose negotiated speed or
-    width is unread;
+    width has never been read with a valid delta;
   - `hostping_mutual_timeout_ratio` for a pair that reported no probe count;
   - every `hostping_mutual_*` series on a host with no qualifying pair;
   - path and verb series for a skipped endpoint (it is counted in
@@ -1511,12 +1512,18 @@ alerts still say whether the engine runs. The one series it shares with the
 runs is `hostping_engine_run_failed_total{stage="report"}`, which also counts
 a passive report that could not be written.
 
-The error counters are exported whether or not they amount to a finding:
+Counters and budgets retain their values across gaps. Check validity on the
+latest passive sample. A valid delta can come from just one end, and a rate
+window spanning a gap can understate activity. Check daemon liveness separately.
 
 ```promql
 # Correctable link errors per minute, per link, against what the link is allowed.
 60 * rate(hostping_pcie_link_errors_total{severity="correctable"}[5m])
-hostping_pcie_link_error_budget
+  and ignoring(severity) (hostping_pcie_link_aer_valid == 1)
+hostping_pcie_link_error_budget and (hostping_pcie_link_error_budget_valid == 1)
+
+# Previously measured links with no valid delta in the latest sample.
+hostping_pcie_link_aer_valid == 0
 
 # Links that counted an uncorrectable link error in the last day.
 increase(hostping_pcie_link_errors_total{severity="uncorrectable"}[1d]) > 0
