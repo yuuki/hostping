@@ -13,7 +13,7 @@ import (
 // (keyed by PCI address) of the live topology. The matrix cannot distinguish
 // a direct connection from one through NVSwitch.
 func NVIDIAInterconnects(gpus []model.Endpoint) ([]model.GPUPeer, map[string]bool) {
-	return nvidiaInterconnects(context.Background(), runBounded, gpus)
+	return nvidiaInterconnects(context.Background(), runSMI, gpus)
 }
 
 func nvidiaInterconnects(ctx context.Context, run runner, gpus []model.Endpoint) ([]model.GPUPeer, map[string]bool) {
