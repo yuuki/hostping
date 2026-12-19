@@ -55,6 +55,27 @@ func TestQuantile(t *testing.T) {
 	}
 }
 
+// Between two equal neighbours the quantile is their value exactly, also
+// where the compiler fuses a multiply and an add into one instruction
+// (arm64). The spread between days at one level is then 0, not a unit in
+// the last place on either side of it.
+func TestQuantileEqualNeighbours(t *testing.T) {
+	for _, v := range []float64{15, 0.1, 3.7} {
+		for n := 2; n <= 40; n++ {
+			s := make([]float64, n)
+			for i := range s {
+				s[i] = v
+			}
+			for k := 0; k <= 100; k++ {
+				q := float64(k) / 100
+				if got := quantileOf(s, q); got != v {
+					t.Fatalf("quantileOf(%d values of %v, %v) = %v, want %v", n, v, q, got, v)
+				}
+			}
+		}
+	}
+}
+
 func TestBestStep(t *testing.T) {
 	cases := []struct {
 		name string

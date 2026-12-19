@@ -36,15 +36,21 @@ func quantile(vs []float64, q float64) float64 {
 }
 
 // quantileOf is quantile for values that are in ascending order already.
+//
+// Between two equal neighbours the result is their value exactly. The step
+// from s[lo] is 0 then, also where the compiler fuses a multiply and an add
+// into one instruction (arm64 does). s[lo]*(1-frac) + s[hi]*frac can miss
+// that value by a unit in the last place, with or without fusion. The
+// conversion of pos rounds it, so frac is the same on every architecture.
 func quantileOf(s []float64, q float64) float64 {
 	if len(s) == 0 {
 		return 0
 	}
-	pos := q * float64(len(s)-1)
+	pos := float64(q * float64(len(s)-1))
 	lo := int(math.Floor(pos))
 	hi := int(math.Ceil(pos))
 	frac := pos - float64(lo)
-	return s[lo]*(1-frac) + s[hi]*frac
+	return s[lo] + (s[hi]-s[lo])*frac
 }
 
 // scatter is how much of the movement of a path's daily values counts as

@@ -18,7 +18,7 @@ becomes the notes of its GitHub Release (see
   adds `hostping_collective` to the C ABI. Install the CLI and library
   together. Live stress measurements still need RDMA hardware validation.
 
-## [0.2.7] - 2026-12-16
+## [0.2.7] - 2026-12-18
 
 ### Added
 
