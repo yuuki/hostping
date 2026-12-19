@@ -36,6 +36,8 @@ hostping.pcie.link.aer_valid |  | 1 if at least one end supplied an AER delta on
 hostping.pcie.link.error_budget |  | Correctable link errors per minute one end of a PCIe link may count at --pcie-ber, for the speed and width the link trained to | Gauge | float64
 hostping.pcie.link.error_budget_valid |  | 1 if the latest passive sample supplied an AER delta and a budget, 0 otherwise | Gauge | int64
 hostping.pcie.link.errors |  | AER link errors the functions at the two ends of a PCIe link counted since the daemon started, read without a probe (--pcie-interval) | Sum(monotonic=true, CumulativeTemporality) | int64
+hostping.pcie.link.replay_valid |  | 1 if the latest passive sample supplied a GPU replay delta, 0 otherwise | Gauge | int64
+hostping.pcie.link.replays |  | GPU PCIe replay increments observed via NVML since daemon start | Sum(monotonic=true, CumulativeTemporality) | int64
 hostping.rnic.drop.delta |  | Packet drop counter delta | Gauge | int64
 hostping.rnic.info |  | Always 1; the attributes identify the RNIC (IB device, PCI BDF, netdev, link layer, fabric, NUMA placement) | Gauge | int64
 hostping.rnic.pause_duration_ratio |  | Tx pause duration ratio (seconds paused per second) | Gauge | float64

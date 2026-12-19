@@ -157,6 +157,7 @@ func recordEverything(tel *Telemetry) {
 	tel.RecordSuccess(ctx, at)
 	tel.RecordDiscarded(ctx, DiscardHostBusy)
 	tel.RecordIdleGateSkipped(ctx, GateDenied)
+	tel.RecordReplay(ctx, "pcie.gpu0", new(int))
 	tel.RecordPCIe(ctx, &model.PCIePassive{Sampled: true, Errors: []model.PCIeLinkErrors{
 		{Link: "pcie.gpu0", Correctable: 17, Uncorrectable: 1, BudgetPerMinute: 15.36},
 	}})

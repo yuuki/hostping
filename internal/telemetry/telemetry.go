@@ -69,14 +69,17 @@ type Telemetry struct {
 	idle     metric.Int64Gauge
 
 	collectiveAt metric.Float64Gauge
-	lastRun      metric.Float64Gauge
-	lastSuccess  metric.Float64Gauge
-	runFailed    metric.Int64Counter
-	runDiscard   metric.Int64Counter
-	gateSkip     metric.Int64Counter
-	pollErrors   metric.Int64Counter
-	lastPoll     metric.Float64Gauge
-	monIdle      metric.Int64Gauge
+	replays      metric.Int64Counter
+	replayValid  metric.Int64Gauge
+
+	lastRun     metric.Float64Gauge
+	lastSuccess metric.Float64Gauge
+	runFailed   metric.Int64Counter
+	runDiscard  metric.Int64Counter
+	gateSkip    metric.Int64Counter
+	pollErrors  metric.Int64Counter
+	lastPoll    metric.Float64Gauge
+	monIdle     metric.Int64Gauge
 
 	pcieErrors  metric.Int64Counter
 	pcieBudget  metric.Float64Gauge
@@ -435,6 +438,7 @@ func (t *Telemetry) initInstruments() error {
 		// over a counter loses none of them. It only ever adds differences
 		// between two samples, so the totals the kernel had counted before
 		// the daemon started are not in it.
+		{&t.replays, "hostping.pcie.link.replays", "", "GPU PCIe replay increments observed via NVML since daemon start"},
 		{&t.pcieErrors, "hostping.pcie.link.errors", "", "AER link errors the functions at the two ends of a PCIe link counted since the daemon started, read without a probe (--pcie-interval)"},
 	}
 	if err := newInstruments(floatGauges, t.meter.Float64Gauge); err != nil {
@@ -475,6 +479,7 @@ func (t *Telemetry) initLivenessInstruments() error {
 		{&t.pcieValid, "hostping.pcie.link.aer_valid", "", "1 if at least one end supplied an AER delta on the latest passive sample, 0 otherwise"},
 		{&t.budgetValid, "hostping.pcie.link.error_budget_valid", "", "1 if the latest passive sample supplied an AER delta and a budget, 0 otherwise"},
 		{&t.monIdle, "hostping.monitor.host_idle", "", "1 when the last clean monitor poll found the host idle, 0 when busy or unclassified"},
+		{&t.replayValid, "hostping.pcie.link.replay_valid", "", "1 if the latest passive sample supplied a GPU replay delta, 0 otherwise"},
 	}
 	if err := newInstruments(timestamps, t.meter.Float64Gauge); err != nil {
 		return err
@@ -1028,4 +1033,18 @@ func (t *Telemetry) Shutdown(ctx context.Context) error {
 		return t.provider.Shutdown(ctx)
 	}
 	return nil
+}
+
+// RecordReplay keeps the cumulative total through unknown intervals.
+func (t *Telemetry) RecordReplay(ctx context.Context, link string, delta *int) {
+	if t == nil {
+		return
+	}
+	opts := metric.WithAttributes(attribute.String("link", orUnknown(link)))
+	var valid int64
+	if delta != nil {
+		t.replays.Add(ctx, int64(*delta), opts)
+		valid = 1
+	}
+	t.replayValid.Record(ctx, valid, opts)
 }

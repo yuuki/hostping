@@ -80,6 +80,8 @@
     	daemon: read, without sending a probe, the negotiated link and the AER link-error counters of the PCIe links the probes cross this often, and report a link that trained below its capability (rnic_pcie_failure, gpu_pcie_failure) or counts link errors beyond --pcie-ber (pcie_link_errors) when it shows, not at the next run (opt-in, 0 = off; at most 10m; e.g. 10s)
   -pcie-probe-interval value
     	daemon: on a host that is not idle, a PCIe link with a passive finding (--pcie-interval) starts a busy-mode run of only the RNICs whose probes cross that link, at most once per link and interval and never inside --busy-cooldown (opt-in, 0 = a passive finding sends no probe; at most 24h; beyond the papers)
+  -pcie-replay
+    	daemon: collect NVIDIA GPU PCIe replay deltas via NVML alongside --pcie-interval (live Linux only, no replay verdict or probe)
   -pfc-high float
     	Tx pause duration ratio that triggers busy diagnosis (default 0.03)
   -report-file string

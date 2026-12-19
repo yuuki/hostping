@@ -242,6 +242,10 @@ func Run(cfg config.Config) error {
 	}
 	ps.restore(rt.eng, rt.mon)
 	d := &daemon{rig: rt, loop: loop, tel: tel, live: live, rp: rp, ps: ps, drift: dt, gate: newSchedGate(cfg, logging.Infof), passive: newPassiveWatch(cfg, g, logging.Infof), now: rt.mon.Now}
+	if cfg.PCIeReplay {
+		d.replay = monitor.NewReplayWatch(g.Endpoints, logging.Infof)
+		defer d.replay.Wait()
+	}
 	if d.passive != nil {
 		rt.mon.ObservePCIe = d.passive.observe
 		rt.mon.PCIeNeed = d.passive.need
@@ -278,6 +282,7 @@ type daemon struct {
 	// passive is the reports of the passive PCIe reading (--pcie-interval);
 	// nil without it.
 	passive *passiveWatch
+	replay  *monitor.ReplayWatch
 	// now is the loop's clock, the monitor's (monitor.Monitor.Now): the
 	// end of a run the monitor's cooldowns count from and the pace of the
 	// passive reports are read on the clock the polls are.
@@ -316,6 +321,7 @@ func (d *daemon) tick(ctx context.Context) bool {
 		if !d.pending.held || d.now().Sub(d.heldAt) >= passiveHoldLimit {
 			d.reportPassive(ctx, dec)
 		}
+		d.recordReplay(ctx, dec.PCIe)
 		return true
 	}
 	d.live.Polled()
@@ -331,6 +337,7 @@ func (d *daemon) tick(ctx context.Context) bool {
 			d.tel.RecordMutual(ctx, ms)
 		}
 	}
+	d.recordReplay(ctx, dec.PCIe)
 	// Settle a held idle-mode report before this poll starts a run of its own.
 	switch rep, out, why := d.pending.resolve(d.eng, dec); out {
 	case holdConfirmed:
@@ -703,4 +710,11 @@ func PrintTopology(cfg config.Config) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(g)
+}
+
+// recordReplay also runs on failed RNIC polls. Replay never feeds scheduling.
+func (d *daemon) recordReplay(ctx context.Context, reading *model.PCIePassive) {
+	if reading != nil && reading.Sampled && d.replay != nil {
+		d.replay.Schedule(ctx, d.tel.RecordReplay)
+	}
 }
