@@ -70,6 +70,10 @@
 # TYPE hostping_pcie_link_error_budget gauge
 # HELP hostping_pcie_link_errors_total AER link errors the functions at the two ends of a PCIe link counted since the daemon started, read without a probe (--pcie-interval)
 # TYPE hostping_pcie_link_errors_total counter
+# HELP hostping_pcie_link_replay_valid 1 if the latest passive sample supplied a GPU replay delta, 0 otherwise
+# TYPE hostping_pcie_link_replay_valid gauge
+# HELP hostping_pcie_link_replays_total GPU PCIe replay increments observed via NVML since daemon start
+# TYPE hostping_pcie_link_replays_total counter
 # HELP hostping_rnic_drop_delta Packet drop counter delta
 # TYPE hostping_rnic_drop_delta gauge
 # HELP hostping_rnic_info Always 1; the attributes identify the RNIC (IB device, PCI BDF, netdev, link layer, fabric, NUMA placement)

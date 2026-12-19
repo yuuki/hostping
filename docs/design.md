@@ -652,10 +652,34 @@ What the run adds depends on §4.3. On a loaded RNIC it can confirm a GPU link, 
 
 A `pcie_link` run tests few links. Its report lists every link, the untested ones `uncertain`, but it rewrites `hostping.link.status_code` and `hostping.link.abnormal_count` only for the links it tested, so the others keep the verdict of the last run that did. For the same reason it leaves `hostping.endpoint.skipped` and the engine's log of skipped endpoints at what the last full run said; its own skips are in its report. It leaves the `--busy-interval` counting, which is about the whole host.
 
+### NVIDIA GPU replays
+
+With `--pcie-replay` the live Linux daemon queries
+[`nvmlDeviceGetPcieReplayCounter`](https://docs.nvidia.com/deploy/nvml-api/group__nvmlDeviceQueries.html)
+once per GPU on each passive sample. NVML gives a direct reading in the
+driver. DCGM exposes `DCGM_FI_DEV_PCIE_REPLAY_TOTAL` too, but would add
+a dependency on a host engine and its field sampling cadence. Only NVML
+is used. The driver must provide `libnvidia-ml.so.1`, PCI bus ID lookup,
+UUID and replay queries. NVIDIA documents replay support on fully
+supported Kepler or newer GPUs. The runtime result decides availability.
+
+The API returns a 32-bit unsigned count on Linux. No reset epoch is
+provided. Each canonical PCI address must identify a single GPU link,
+and each UUID must appear once. A new UUID at the same address, a decrease
+(including possible wrap), or the first successful read after a gap starts
+a baseline. A reset followed by enough increments to exceed the previous
+value between polls cannot be detected. No count is extrapolated.
+
+One child process handles all GPUs with a shared two-second deadline.
+A timeout discards the batch. A GPU-specific NVML error affects only that
+GPU. A child still waiting in the kernel prevents another from starting.
+AER is recorded first. Replay never changes an AER budget, verdict or
+probe decision. Neither source provides separate totals for NAKs or LCRC
+errors. The same incident can affect both sources.
+
 ### What is not read
 
 - **The root-port totals.** `aer_rootport_total_err_cor` and its siblings count the error messages a root port received from the whole hierarchy below it. They name no link, and the per-function counters above already attribute the same errors to one.
-- **A replay counter.** AER has none. NVIDIA's management library keeps one per GPU, the counter DCGM's health check reads (`DCGM_FI_DEV_PCIE_REPLAY_TOTAL`); hostping reads GPUs through the two bounded `nvidia-smi` queries it already makes and does not read it.
 - **AMD uncore counters.** The kernel registers `amd_df` and `amd_umc_<n>` with a `format/` directory only (`arch/x86/events/amd/uncore.c`): it names no event and publishes no scale or unit, where the Intel IMC PMUs do. The encodings are per processor family and live in perf's event tables, and the bytes one count stands for would have to be measured on each family, as [Inter-socket utilization](#inter-socket-utilization) had to for UPI. Memory and inter-socket utilization on AMD stay unknown.
 - **IOMMU counters.** `amd_iommu_<n>` does name its events (`arch/x86/events/amd/iommu.c`: `mem_iommu_tlb_pte_mis` and others), and they could be opened as the IMC counters are. hostping has no rule that an IOTLB miss rate would feed and no threshold that would make one, so it reads none.
 - **Link retraining and equalization state.** Neither is in sysfs.

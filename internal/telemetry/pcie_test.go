@@ -133,3 +133,30 @@ func TestRecordReportPCIeLinkRunKeepsUntestedLinks(t *testing.T) {
 		"kind=memory": 0,
 	})
 }
+
+func TestRecordReplay(t *testing.T) {
+	tel, reader := newTestTelemetry(t)
+	const link = "pcie.gpu3"
+	tel.RecordReplay(t.Context(), link, nil)
+	ms := collect(t, reader)
+	if _, ok := ms["hostping.pcie.link.replays"]; ok {
+		t.Fatal("invented a zero at baseline")
+	}
+	n := 7
+	tel.RecordReplay(t.Context(), link, &n)
+	tel.RecordReplay(t.Context(), link, nil)
+	ms = collect(t, reader)
+	if got := sumInt(t, ms, "hostping.pcie.link.replays")["link="+link]; got != 7 {
+		t.Fatalf("total %d", got)
+	}
+	if v, ok := gaugeInt(t, ms, "hostping.pcie.link.replay_valid")["link="+link]; !ok || v != 0 {
+		t.Fatal("gap marked valid")
+	}
+	if _, ok := ms["hostping.pcie.link.errors"]; ok {
+		t.Fatal("replay changed AER")
+	}
+	tel.RecordReplay(t.Context(), link, new(int))
+	if v := gaugeInt(t, collect(t, reader), "hostping.pcie.link.replay_valid")["link="+link]; v != 1 {
+		t.Fatal("quiet interval marked invalid")
+	}
+}

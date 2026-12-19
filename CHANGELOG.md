@@ -27,6 +27,9 @@ becomes the notes of its GitHub Release (see
   together.
 - `hostping.collective.contention_timestamp` lets the bundled Prometheus
   rule distinguish one-shot stress reports with equal cause counts.
+- `--pcie-replay` collects NVIDIA GPU PCIe replay increments and sample
+  validity alongside `--pcie-interval` on live Linux daemons. Replay counts
+  have no effect on diagnoses or probe scheduling (#70).
 
 ### Fixed
 

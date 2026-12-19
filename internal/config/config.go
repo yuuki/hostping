@@ -158,6 +158,7 @@ type Config struct {
 	// a mistake in which function's counters stand for which link, would
 	// otherwise read as pcie_link_errors on every host.
 	PCIeInterval time.Duration
+	PCIeReplay   bool
 	// PCIeBER is the bit error ratio a PCIe link is allowed: a link whose
 	// end counts more link errors per minute than this ratio gives at the
 	// link's speed and width is over its budget. Zero turns the rate verdict
@@ -358,6 +359,7 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.MutualInterval, "mutual-interval", c.MutualInterval, "daemon: every RNIC probes one random peer this often (opt-in, 0 = off: pairs are probed in a burst per engine run; ToN'24 recommends 100ms)")
 	fs.DurationVar(&c.MutualWindow, "mutual-window", c.MutualWindow, "daemon: sliding window of the scheduled mutual probe's timeout ratio (ToN'24: 20s)")
 	fs.Var(&boundedDuration{p: &c.PCIeInterval, max: MaxPCIeInterval}, "pcie-interval", "daemon: read, without sending a probe, the negotiated link and the AER link-error counters of the PCIe links the probes cross this often, and report a link that trained below its capability (rnic_pcie_failure, gpu_pcie_failure) or counts link errors beyond --pcie-ber (pcie_link_errors) when it shows, not at the next run (opt-in, 0 = off; at most 10m; e.g. 10s)")
+	fs.BoolVar(&c.PCIeReplay, "pcie-replay", c.PCIeReplay, "daemon: collect NVIDIA GPU PCIe replay deltas via NVML alongside --pcie-interval (live Linux only, no replay verdict or probe)")
 	fs.Var(&boundedFloat{p: &c.PCIeBER, max: MaxPCIeBER}, "pcie-ber", "bit error ratio a PCIe link is allowed, for --pcie-interval: an end of a link that counts more AER link errors per minute than this ratio gives at the link's negotiated speed and width is over its budget in that window, and a link whose last 30 windows hold more errors than the budget allows them by more than chance explains, in three windows in a row or at three separate times, is reported as pcie_link_errors; the budget is no sharp threshold, and a link faster than 32 GT/s is held to none (0 = judge no rate, only uncorrectable link errors; at most 1e-6)")
 	fs.Var(&boundedDuration{p: &c.PCIeProbeInterval, max: MaxPCIeProbeInterval}, "pcie-probe-interval", "daemon: on a host that is not idle, a PCIe link with a passive finding (--pcie-interval) starts a busy-mode run of only the RNICs whose probes cross that link, at most once per link and interval and never inside --busy-cooldown (opt-in, 0 = a passive finding sends no probe; at most 24h; beyond the papers)")
 	fs.Float64Var(&c.AbnormalTh, "abnormal-th", c.AbnormalTh, "path abnormality threshold")
@@ -431,10 +433,11 @@ func (c Config) ValidateIdleGate() error {
 	return nil
 }
 
-// ValidatePCIe rejects a targeted probe trigger with nothing to trigger it:
-// --pcie-probe-interval acts on the findings of the passive reading, which
-// --pcie-interval turns on.
+// ValidatePCIe checks that passive sampling is enabled for its consumers.
 func (c Config) ValidatePCIe() error {
+	if c.PCIeReplay && (c.PCIeInterval <= 0 || c.Sim || c.Once) {
+		return fmt.Errorf("--pcie-replay needs --pcie-interval on a live daemon")
+	}
 	if c.PCIeProbeInterval > 0 && c.PCIeInterval <= 0 {
 		return fmt.Errorf("--pcie-probe-interval needs --pcie-interval: it probes the links the passive reading has a finding on")
 	}

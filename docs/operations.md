@@ -908,6 +908,7 @@ host. Notation:
 | `hostping_mutual_rtt_microseconds`, `hostping_mutual_loss_ratio`, `hostping_mutual_timeout_ratio` | 3 M | `src` × `dst` |
 | `hostping_rnic_throughput_bit_per_second`, `hostping_rnic_pause_duration_ratio`, `hostping_rnic_drop_delta` | ≤ 3 R | `rnic` |
 | `hostping_cpu_busy` | ≤ N | `numa` × `socket`: one per NUMA node with an RNIC or memory endpoint (N) |
+| `hostping_pcie_link_replays_total`, `hostping_pcie_link_replay_valid` | ≤ 2 V | `link`, V is the number of mapped GPUs with `--pcie-replay`, otherwise 0 |
 | `hostping_pcie_link_errors_total` | 2 Q | `link` × `severity` (`correctable`, `uncorrectable`): Q is the PCIe links read passively that have AER counters, at most one per RNIC, GPU, root port and switch; 0 without `--pcie-interval` |
 | `hostping_pcie_link_error_budget` | ≤ Q | `link`; only links whose negotiated speed and width read |
 | `hostping_endpoint_skipped` | 2 | `kind` |
@@ -926,6 +927,8 @@ Per host:
 ```
 series ≈ 11 P_gpu + 10 P_mem + 3 L + U + 3 M + 5 R + 2 E + K + S + N + 50 + D + T + G + 3 Q
 ```
+
+Add up to 2 V series for GPU replay monitoring.
 
 U ≤ L is the number of links with a utilization source. The Prometheus client
 adds about 50 Go runtime, process and `target_info` series on top. The
@@ -1522,7 +1525,27 @@ hostping_pcie_link_error_budget
 increase(hostping_pcie_link_errors_total{severity="uncorrectable"}[1d]) > 0
 ```
 
-The counter adds up what every row of both ends counted. The verdict holds
+For direct GPU replays, add `--pcie-replay --pcie-interval 10s` to a live
+Linux daemon with a [supported NVIDIA driver](design.md#nvidia-gpu-replays).
+This launches one NVML child per sample and can wake suspended GPUs or
+delay a poll by up to two seconds. Missing NVML, denied access and
+unsupported GPUs are logged. AER remains enabled. Plot these queries on
+the same instance and link, keeping the two counts separate.
+
+```promql
+rate(hostping_pcie_link_replays_total{link="pcie.gpu3"}[5m])
+  and (hostping_pcie_link_replay_valid == 1)
+rate(hostping_pcie_link_errors_total{link="pcie.gpu3",severity="correctable"}[5m])
+```
+
+Hardware validation is pending. Before setting any threshold, record GPU
+model, BDF, driver, power state and sample interval. Compare increments
+with independent NVML snapshots over the same idle and loaded periods.
+Measure poll duration, CPU time and workload throughput with collection
+off and on. Check for GPU wakeups and missing intervals. Enabling passive
+sampling leaves other configured probe triggers active.
+
+The AER counter adds up what every row of both ends counted. The verdict holds
 each end to the budget on its own and counts an end by its largest row,
 because one error can add to more than one row. So the graph can sit above
 the budget without a finding: a link at the budget in both directions graphs

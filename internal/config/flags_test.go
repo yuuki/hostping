@@ -103,8 +103,8 @@ func TestFlagsGoldenCount(t *testing.T) {
 	_, fs := newFlagSet(t)
 	n := 0
 	fs.VisitAll(func(*flag.Flag) { n++ })
-	if n != 56 {
-		t.Fatalf("RegisterFlags registers %d flags, want 56 (update this test and the goldens together with an intended change)", n)
+	if n != 57 {
+		t.Fatalf("RegisterFlags registers %d flags, want 57 (update this test and the goldens together with an intended change)", n)
 	}
 }
 
@@ -616,9 +616,16 @@ func TestValidateIdleGateMessages(t *testing.T) {
 	}
 }
 
-// TestValidatePCIe pins the one combination ValidatePCIe rejects: a probe
-// for passive findings without the passive reading that makes them.
 func TestValidatePCIe(t *testing.T) {
+	for _, bad := range []Config{
+		{PCIeReplay: true},
+		{PCIeReplay: true, PCIeInterval: time.Second, Once: true},
+		{PCIeReplay: true, PCIeInterval: time.Second, Sim: true},
+	} {
+		if bad.ValidatePCIe() == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
 	err := Config{PCIeProbeInterval: time.Minute}.ValidatePCIe()
 	if want := "--pcie-probe-interval needs --pcie-interval: it probes the links the passive reading has a finding on"; err == nil || err.Error() != want {
 		t.Errorf("probe interval alone: %v, want %q", err, want)
@@ -628,6 +635,7 @@ func TestValidatePCIe(t *testing.T) {
 		{PCIeInterval: time.Second},
 		{PCIeInterval: time.Second, PCIeProbeInterval: time.Minute},
 		{PCIeInterval: time.Second, PCIeBER: 0},
+		{PCIeInterval: time.Second, PCIeReplay: true},
 	} {
 		if err := ok.ValidatePCIe(); err != nil {
 			t.Errorf("%+v: %v", ok, err)
@@ -635,7 +643,7 @@ func TestValidatePCIe(t *testing.T) {
 	}
 	// The passive reading and everything that acts on it are opt-in; the
 	// ratio it judges against is the PCI Express 10^-12.
-	if d := Defaults(); d.PCIeInterval != 0 || d.PCIeProbeInterval != 0 || d.PCIeBER != 1e-12 {
+	if d := Defaults(); d.PCIeReplay || d.PCIeInterval != 0 || d.PCIeProbeInterval != 0 || d.PCIeBER != 1e-12 {
 		t.Errorf("defaults: interval %v probe interval %v BER %v, want 0, 0 and 1e-12", d.PCIeInterval, d.PCIeProbeInterval, d.PCIeBER)
 	}
 }
