@@ -333,13 +333,23 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 	t.f.LastDay = day
 
 	t.noteSoftware(day, sw, &res)
+	t.observePaths(day, newDay, samples, &res)
+	if n := t.expire(newDay); n > 0 {
+		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history of %d paths the topology has not had on %d days with a run", n, staleDays))
+	}
+	return res
+}
+
+// observePaths judges every path, including those without a clean sample.
+// The oldest reference behind a finding sets the start of the software history.
+func (t *Tracker) observePaths(day int, newDay bool, samples []Sample, res *Result) {
 	bySample := make(map[[2]string]Reading, len(samples))
 	for _, s := range samples {
 		bySample[[2]string{s.RNIC, s.Endpoint}] = s.Reading
 	}
 	var findings []model.DriftFinding
 	probes := probeChanges{restarted: map[string]int{}, resumed: map[string]int{}}
-	oldest := -1 // the first day of the oldest reference behind a finding
+	oldest := maxDay
 	for _, p := range t.paths {
 		h := t.entry(p)
 		if h == nil {
@@ -356,20 +366,16 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 		res.Paths = append(res.Paths, pd)
 		findings = append(findings, fs...)
 		res.Logs = append(res.Logs, logs...)
-		if len(fs) > 0 && (oldest < 0 || h.Ref.From < oldest) {
-			oldest = h.Ref.From
+		if len(fs) > 0 {
+			oldest = min(oldest, h.Ref.From)
 		}
 	}
-	probes.log(&res)
-	if n := t.expire(newDay); n > 0 {
-		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history of %d paths the topology has not had on %d days with a run", n, staleDays))
-	}
+	probes.log(res)
 	var changes []model.DriftSoftwareChange
-	if oldest >= 0 {
+	if len(findings) > 0 {
 		changes = t.softwareSince(oldest)
 	}
 	res.Summary = summarize(res.Paths, findings, changes)
-	return res
 }
 
 // clockBehind reports whether the clock, at day, reads earlier than what
@@ -648,28 +654,27 @@ func (f *File) addEvent(e Event) {
 // first. Firmware changes of several RNICs from one version to another on
 // one day are one entry that counts the RNICs.
 func (t *Tracker) softwareSince(from int) []model.DriftSoftwareChange {
+	type firmwareChange struct {
+		day      int
+		from, to string
+	}
+	firmwareIndex := make(map[firmwareChange]int)
 	var out []model.DriftSoftwareChange
 	for _, e := range t.f.Events {
 		if e.Day < from {
 			continue
 		}
 		c := model.DriftSoftwareChange{On: dateOf(e.Day), Component: e.Component, From: e.From, To: e.To}
-		if e.Component != model.DriftComponentFirmware {
-			out = append(out, c)
-			continue
-		}
-		c.Devices = 1
-		merged := false
-		for i := range out {
-			if o := &out[i]; o.Component == c.Component && o.On == c.On && o.From == c.From && o.To == c.To {
-				o.Devices++
-				merged = true
-				break
+		if e.Component == model.DriftComponentFirmware {
+			key := firmwareChange{e.Day, e.From, e.To}
+			if i, ok := firmwareIndex[key]; ok {
+				out[i].Devices++
+				continue
 			}
+			firmwareIndex[key] = len(out)
+			c.Devices = 1
 		}
-		if !merged {
-			out = append(out, c)
-		}
+		out = append(out, c)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].On < out[j].On })
 	return out

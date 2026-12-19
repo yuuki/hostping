@@ -2,6 +2,7 @@ package drift
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,24 @@ func TestSoftwareChanges(t *testing.T) {
 	}
 	if got := s.tr.softwareSince(dayOf(start) + 1); len(got) != 4 {
 		t.Fatalf("changes since the day of the first: %+v", got)
+	}
+}
+
+func TestFirmwareGroupingPreservesFirstSeenOrder(t *testing.T) {
+	const fw = model.DriftComponentFirmware
+	tr := New(testTh, nil, nil, File{Events: []Event{
+		{Day: 1, Component: fw, Device: "a", From: "1", To: "3"},
+		{Day: 1, Component: fw, Device: "b", From: "2", To: "3"},
+		{Day: 1, Component: fw, Device: "c", From: "1", To: "3"},
+		{Day: 2, Component: fw, Device: "d", From: "1", To: "3"},
+	}})
+	want := []model.DriftSoftwareChange{
+		{On: dateOf(1), Component: fw, From: "1", To: "3", Devices: 2},
+		{On: dateOf(1), Component: fw, From: "2", To: "3", Devices: 1},
+		{On: dateOf(2), Component: fw, From: "1", To: "3", Devices: 1},
+	}
+	if got := tr.softwareSince(1); !slices.Equal(got, want) {
+		t.Fatalf("software changes = %+v, want %+v", got, want)
 	}
 }
 

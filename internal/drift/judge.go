@@ -74,18 +74,24 @@ func (s signal) compare(reference, current Reading, recent []Day, threshold floa
 	return c
 }
 
-// judge is the path's state at day and the findings of its drifted signals.
-// It updates the verdicts in h and returns a log line per signal that
-// drifted or stopped being drifted.
-//
-// A signal becomes drifted when the median of its recent days has moved by
-// its threshold. It stops when that median is back inside half the
-// threshold and at most one of the recent days still reads worse than the
-// reference by the whole of it. Half the threshold, so that a level that
-// sits near the threshold does not change its verdict with every day's
-// noise. And the single days, so that a device that is degraded on some
-// days and fine on others is not reported as recovered in a week in which
-// the fine days are the majority.
+// clearsDrift requires a wider margin than the entry threshold to avoid
+// flapping. A good median alone can hide intermittent bad days.
+func (c comparison) clearsDrift() bool {
+	return c.Change < c.Threshold/2 && c.worseDays <= 1
+}
+
+// startDrift saves the original threshold so recovery logs can distinguish
+// an improvement from a later increase in the threshold.
+func (h *PathHistory) startDrift(day int, c model.DriftChange) Verdict {
+	if h.Drifted == nil {
+		h.Drifted = map[model.DriftSignal]Verdict{}
+	}
+	v := Verdict{Since: day, Threshold: c.Threshold}
+	h.Drifted[c.Signal] = v
+	return v
+}
+
+// judge updates the path's verdicts and logs only transitions.
 func (t *Tracker) judge(p PathIdent, h *PathHistory, day int) (model.PathDrift, []model.DriftFinding, []string) {
 	pd := model.PathDrift{RNIC: p.RNIC, Endpoint: p.Endpoint}
 	if h.Ref == nil {
@@ -102,22 +108,18 @@ func (t *Tracker) judge(p PathIdent, h *PathHistory, day int) (model.PathDrift, 
 	var findings []model.DriftFinding
 	var logs []string
 	for _, s := range signals {
-		v, was := h.Drifted[s.name]
-		c := s.compare(h.Ref.Reading, cur, recent, h.threshold(s, t.th, was))
+		v, wasDrifted := h.Drifted[s.name]
+		c := s.compare(h.Ref.Reading, cur, recent, h.threshold(s, t.th, wasDrifted))
 		pd.Changes = append(pd.Changes, c.DriftChange)
 		switch {
-		case !was && c.Change < c.Threshold:
-			continue
-		case was && c.Change < c.Threshold/2 && c.worseDays <= 1:
+		case wasDrifted && c.clearsDrift():
 			delete(h.Drifted, s.name)
 			logs = append(logs, formatRecovery(p, s, c, v))
 			continue
-		case !was:
-			v = Verdict{Since: day, Threshold: c.Threshold}
-			if h.Drifted == nil {
-				h.Drifted = map[model.DriftSignal]Verdict{}
-			}
-			h.Drifted[s.name] = v
+		case !wasDrifted && c.Change < c.Threshold:
+			continue
+		case !wasDrifted:
+			v = h.startDrift(day, c.DriftChange)
 		}
 		pd.Status = model.DriftDrifted
 		f := model.DriftFinding{
@@ -135,7 +137,7 @@ func (t *Tracker) judge(p PathIdent, h *PathHistory, day int) (model.PathDrift, 
 			f.StepOn = dateOf(stepDay)
 		}
 		findings = append(findings, f)
-		if !was {
+		if !wasDrifted {
 			logs = append(logs, "drifted: "+FormatFinding(f)+formatChanges(t.softwareSince(h.Ref.From)))
 		}
 	}
