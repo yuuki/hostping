@@ -73,6 +73,11 @@ func Marshal(f File) ([]byte, error) {
 	if f.Paths == nil {
 		f.Paths = map[string]*PathHistory{}
 	}
+	// An empty firmware map is omitted, but a non-nil one would keep
+	// "software":{} until the next round trip.
+	if len(f.Software.Firmware) == 0 {
+		f.Software.Firmware = nil
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

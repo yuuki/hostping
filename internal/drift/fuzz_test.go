@@ -21,6 +21,7 @@ import (
 //   - be written back as a file Parse accepts.
 func FuzzParse(f *testing.F) {
 	f.Add([]byte(`{"version":1,"paths":{}}`))
+	f.Add([]byte(`{"version":1,"software":{"firmware":{}}}`))
 	f.Add([]byte(`{"version":1,"paths":null}`))
 	f.Add([]byte(`{"version":2,"paths":{}}`))
 	f.Add([]byte(`{"version":1,"paths":{"k":null}}`))
