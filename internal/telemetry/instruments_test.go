@@ -430,4 +430,6 @@ func TestPCIeSuccessiveScrapes(t *testing.T) {
 	step(true, delta(1, 0), "18", "1", "0")
 	step(true, nil, "18", "0", "0") // reset
 	step(true, delta(0, 15.36), "18", "1", "1")
+	step(true, []model.PCIeLinkErrors{{Link: "pcie.gpu3", Correctable: 3, PendingOnly: true}}, "21", "0", "0")
+	step(true, delta(0, 15.36), "21", "1", "1")
 }

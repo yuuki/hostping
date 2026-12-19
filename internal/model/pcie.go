@@ -223,6 +223,9 @@ type PCIeLinkEnd struct {
 // findings count each end by its largest row.
 type PCIeLinkErrors struct {
 	Link string
+	// PendingOnly means all deltas came from earlier, undelivered polls.
+	// Count them once, but the latest sample has no valid reading.
+	PendingOnly bool
 	// Correctable and Uncorrectable are the link errors counted since the
 	// previous sample.
 	Correctable   uint64
@@ -240,8 +243,8 @@ type PCIePassive struct {
 	// polls in between.
 	Sampled bool
 	// Errors lists, in link order, the links with an end whose counters were
-	// differenced on this sample. A link whose counters could not be read,
-	// or that is being re-baselined, is absent: unknown, never 0.
+	// differenced since the last delivery. PendingOnly marks links without
+	// a valid delta on the latest sample.
 	Errors []PCIeLinkErrors
 	// Findings are the links with a standing finding, in link order.
 	Findings []PCIeLinkFinding

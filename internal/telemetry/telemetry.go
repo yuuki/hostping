@@ -946,17 +946,23 @@ func (t *Telemetry) RecordPCIe(ctx context.Context, p *model.PCIePassive) {
 	current := make(map[string]bool, len(p.Errors))
 	for _, e := range p.Errors {
 		name := orUnknown(e.Link)
-		current[name] = true
 		link := attribute.String("link", name)
-		t.pcieValid.Record(ctx, 1, metric.WithAttributes(link))
-		var valid int64
 		t.pcieErrors.Add(ctx, countValue(e.Correctable), metric.WithAttributes(link, attribute.String("severity", PCIeCorrectable)))
 		t.pcieErrors.Add(ctx, countValue(e.Uncorrectable), metric.WithAttributes(link, attribute.String("severity", PCIeUncorrectable)))
+		if e.PendingOnly {
+			// A first delivery can already be stale, even without a lastAER entry.
+			opts := metric.WithAttributes(link)
+			t.pcieValid.Record(ctx, 0, opts)
+			t.budgetValid.Record(ctx, 0, opts)
+			continue
+		}
+		current[name] = true
+		var valid int64
 		if e.BudgetPerMinute > 0 {
 			valid = 1
 			t.pcieBudget.Record(ctx, e.BudgetPerMinute, metric.WithAttributes(link))
 		}
-
+		t.pcieValid.Record(ctx, 1, metric.WithAttributes(link))
 		t.budgetValid.Record(ctx, valid, metric.WithAttributes(link))
 	}
 	for name := range t.lastAER {

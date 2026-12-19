@@ -1840,3 +1840,19 @@ func TestPCIeWatchDoesNotCombineAlternatingEnds(t *testing.T) {
 		}
 	}
 }
+
+func TestPCIePendingErrorsUseLatestValidity(t *testing.T) {
+	pending := []model.PCIeLinkErrors{
+		{Link: "a", Correctable: 3, BudgetPerMinute: 15.36},
+		{Link: "b", Uncorrectable: 1, BudgetPerMinute: 15.36},
+	}
+	pending = mergePCIeErrors(pending, nil)
+	got := mergePCIeErrors(pending, []model.PCIeLinkErrors{{Link: "b", Correctable: 2, BudgetPerMinute: 7.68}})
+	want := []model.PCIeLinkErrors{
+		{Link: "a", Correctable: 3, PendingOnly: true},
+		{Link: "b", Correctable: 2, Uncorrectable: 1, BudgetPerMinute: 7.68},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("merged deltas %+v, want %+v", got, want)
+	}
+}

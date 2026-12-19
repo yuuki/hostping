@@ -752,12 +752,19 @@ func (m *Monitor) failedPoll(ctx context.Context, passive *model.PCIePassive) De
 // mergePCIeErrors adds the per-link deltas of add to pending, in link order
 // of first appearance.
 func mergePCIeErrors(pending, add []model.PCIeLinkErrors) []model.PCIeLinkErrors {
+	// Cancellation after the PCIe read can leave deltas to deliver later.
+	// Only the newest sample determines validity and budget.
+	for i := range pending {
+		pending[i].PendingOnly = true
+		pending[i].BudgetPerMinute = 0
+	}
 	for _, a := range add {
 		found := false
 		for i := range pending {
 			if pending[i].Link == a.Link {
 				pending[i].Correctable += a.Correctable
 				pending[i].Uncorrectable += a.Uncorrectable
+				pending[i].PendingOnly = false
 				pending[i].BudgetPerMinute = a.BudgetPerMinute
 				found = true
 				break
