@@ -115,6 +115,15 @@ With the daemon stopped, inspect the devices before sending probes.
 hostpingctl topology
 ```
 
+The live command also lists [GPU interconnects and CXL memory](design.md#gpu-interconnects-and-cxl-memory)
+where the drivers report them. For example, a `gpu_peers` entry
+`{"source":"gpu0","target":"gpu2","kind":"nvlink","nvlinks":4}` means that
+the driver reports four bonded NVLinks between the two GPUs. It gives no
+health verdict. A missing pair can also mean that the GPU configuration
+changed during discovery or a driver query failed. The command checks the
+GPU indices again before reporting NVLink pairs. Each `nvidia-smi`
+invocation has a two-second timeout.
+
 Discovery reads `/sys/class/infiniband` and the PCI tree once, at start. A
 daemon started before the RDMA driver has registered its devices exits with a
 `sysfs discovery` error, and `Restart=on-failure` retries it every 30 s. An RNIC

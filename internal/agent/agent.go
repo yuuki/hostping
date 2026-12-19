@@ -698,6 +698,9 @@ func PrintTopology(cfg config.Config) error {
 	if err := cfg.ValidateDropIgnore(g.RNICs); err != nil {
 		return err
 	}
+	if !cfg.Sim && cfg.TopologyFile == "" {
+		g.DiscoverInterconnects("/sys", monitor.NVIDIAInterconnects)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(g)

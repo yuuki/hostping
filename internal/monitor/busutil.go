@@ -90,10 +90,6 @@ func gpuPCIeUtil(g topology.Graph, rate map[string]float64) map[string]float64 {
 	return out
 }
 
-// dmonTimeout bounds nvidia-smi dmon, which waits for one sampling period
-// before printing its only row.
-const dmonTimeout = 5 * time.Second
-
 // nvidiaPCIeByBDF reads the PCIe throughput of every NVIDIA GPU as
 // max(rx, tx) bytes per second keyed by normalized BDF. dmon reports
 // NVML's PCIe throughput counter, which covers every transfer on the GPU's
@@ -102,20 +98,11 @@ const dmonTimeout = 5 * time.Second
 // dmon names GPUs by index, so the index → BDF map is read in the same pass.
 // Any failure yields nil: unknown, never 0.
 func nvidiaPCIeByBDF(ctx context.Context, run runner) map[string]float64 {
-	idx, err := run(ctx, "nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader")
+	raw, err := run(ctx, "nvidia-smi", indexQuery, "--format=csv,noheader")
 	if err != nil {
 		return nil
 	}
-	bdf := map[string]string{}
-	for _, line := range strings.Split(string(idx), "\n") {
-		i, b, ok := strings.Cut(strings.TrimSpace(line), ",")
-		if !ok {
-			continue
-		}
-		if nb := normalizeBDF(b); nb != "" {
-			bdf[strings.TrimSpace(i)] = nb
-		}
-	}
+	bdf, _ := parseNvidiaIndex(raw, false)
 	if len(bdf) == 0 {
 		return nil
 	}
@@ -203,11 +190,13 @@ func (nvidiaPCIeQuery) fetch(ctx context.Context, run runner) map[string]float64
 	return nvidiaPCIeByBDF(ctx, run)
 }
 
-// runSMI bounds an nvidia-smi command like any sampler command, except dmon,
-// which carries its own, longer deadline.
+// dmon waits for a sampling period. On B200 systems, topo -m can also
+// exceed the usual two-second limit while enumerating the matrix.
+const slowSMITimeout = 5 * time.Second
+
 func runSMI(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if len(args) > 0 && args[0] == "dmon" {
-		return runWithTimeout(ctx, dmonTimeout, name, args...)
+	if len(args) > 0 && (args[0] == "dmon" || args[0] == "topo") {
+		return runWithTimeout(ctx, slowSMITimeout, name, args...)
 	}
 	return runBounded(ctx, name, args...)
 }

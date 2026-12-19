@@ -157,3 +157,38 @@ func TestRNICUtil(t *testing.T) {
 		t.Fatal("an RNIC without a PCIe hop has no utilization")
 	}
 }
+
+// A duplicate on another device must not hide a busy GPU. 30 GB/s on
+// Fig.2's gpu2 is above the 90% threshold for an overload diagnosis.
+func TestNvidiaPCIeIndexConflictsStayLocal(t *testing.T) {
+	const extra = "1, 0000:19:00.0\n"
+	for _, tc := range []struct {
+		name, rows string
+		wantGPU1   bool
+	}{
+		{"identical", smiIndexOut + extra, true},
+		{"same index", smiIndexOut + "1, 0000:58:00.0\n" + extra, false},
+		{"same address", "3, 0000:19:00.0\n" + smiIndexOut, false},
+		{"both conflicts", smiIndexOut + "1, 0000:58:00.0\n3, 0000:58:00.0\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "--query-gpu=index,pci.bus_id":
+					return []byte(tc.rows), nil
+				case "dmon":
+					return []byte("# gpu rxpci txpci\n0 12 1\n1 13 2\n2 30000 1\n3 14 1\n"), nil
+				default:
+					t.Fatalf("unexpected command %v", args)
+					return nil, nil
+				}
+			}
+			got := nvidiaPCIeByBDF(t.Context(), run)
+			_, gpu1 := got["0000:19:00.0"]
+			_, ambiguous := got["0000:58:00.0"]
+			if gpu1 != tc.wantGPU1 || ambiguous || got["0000:18:00.0"] != 12e6 || got["0000:38:00.0"] != 30000e6 {
+				t.Fatalf("rates by PCI address: %v", got)
+			}
+		})
+	}
+}
