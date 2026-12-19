@@ -81,6 +81,7 @@ func newPassiveDaemon(t *testing.T, cfg config.Config, fault string, busy ...str
 		passive: newPassiveWatch(cfg, g, logf),
 		now:     now,
 	}
+	mon.ObservePCIe = pd.passive.observe
 	mon.PCIeNeed = pd.passive.need
 	return pd
 }
@@ -387,7 +388,7 @@ func TestDaemonPCIeLinkRunOnALoadedHost(t *testing.T) {
 	cfg.PCIeProbeInterval = 10 * time.Minute
 	pd := newPassiveDaemon(t, cfg, "aer:pcie.gpu3;gpu_pcie:gpu3", "rnic0", "rnic1")
 	// The passive reading names gpu3's narrow link after two samples; the
-	// pcie_link run follows on the next ready poll, and then once per
+	// pcie_link run starts on that same ready poll, and then once per
 	// --pcie-probe-interval while the finding stands: the run's end, which
 	// the interval counts from, is read on the clock the polls are.
 	var runs []model.Report
@@ -820,5 +821,61 @@ func TestPassiveWatchOff(t *testing.T) {
 	p.emitted(time.Now(), model.Report{})
 	if _, ok := p.due(time.Now(), true); ok || p.need() != nil || p.findings() != nil {
 		t.Fatal("a nil passive watch reports something")
+	}
+}
+
+func TestPCIeProbeUsesCurrentSample(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		gpu0, gpu3 int
+		want       string
+	}{
+		{"recovered", 16, 16, ""},
+		{"persistent", 16, 8, "rnic1"},
+		{"one recovered", 8, 16, "rnic0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := passiveConfig()
+			cfg.PCIeInterval = time.Second
+			pd := newPassiveDaemon(t, cfg, "gpu_pcie:gpu3", "rnic0", "rnic1")
+			width := func(id string, n int) {
+				c := pd.world.PCIe[id]
+				c.Width = n
+				pd.world.PCIe[id] = c
+			}
+			width("gpu3", 8)
+			if tc.gpu0 == 8 {
+				width("gpu0", 8)
+			}
+			pd.step()
+			pd.step()
+			pd.reports()
+			// Make probing eligible on the poll that may clear a finding.
+			pd.mon.Cfg.PCIeProbeInterval = 10 * time.Minute
+			width("gpu0", tc.gpu0)
+			width("gpu3", tc.gpu3)
+			check := func(want string) {
+				t.Helper()
+				pd.step()
+				var got []string
+				for _, r := range pd.reports() {
+					if r.Trigger == model.TriggerPCIeLink {
+						for _, p := range r.Paths {
+							got = append(got, p.RNIC)
+						}
+					}
+				}
+				if want == "" && len(got) != 0 || want != "" && !slices.Equal(got, []string{want, want, want, want}) {
+					t.Fatalf("swept %v, want RNIC %q", got, want)
+				}
+			}
+			check(tc.want)
+			if tc.want == "" {
+				// No cooldown or per-link interval was spent on recovery.
+				width("gpu3", 8)
+				check("")
+				check("rnic1")
+			}
+		})
 	}
 }

@@ -30,6 +30,9 @@ becomes the notes of its GitHub Release (see
 
 ### Fixed
 
+- Targeted PCIe probes use the current poll's findings. The new per-link
+  `aer_valid` and `error_budget_valid` gauges distinguish lost AER readings
+  and expired budgets from a quiet link (#69).
 - `hostpingctl diagnose` and `once` reject unexpected positional arguments
   and `--fault` without `--sim`. Use `--collective-stress=false` or omit the
   flag to disable stress. The maintenance mode requires complete load

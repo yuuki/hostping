@@ -127,6 +127,7 @@ func newLinkDaemon(t *testing.T, cfg config.Config, loaded bool) *linkDaemon {
 		passive: newPassiveWatch(cfg, g, logf),
 		now:     now,
 	}
+	mon.ObservePCIe = pd.passive.observe
 	mon.PCIeNeed = pd.passive.need
 	return ld
 }
