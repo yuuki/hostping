@@ -177,6 +177,11 @@ func newRig(cfg config.Config, logf func(string, ...any)) (*rig, error) {
 		rt.host = simHost{world: world}
 	} else {
 		s, closeUncore := liveSampler(g, cfg)
+		if cfg.CollectiveStress {
+			// The idle checks around a short stress run must not reuse a
+			// cached utilization or compute mode from before the solo run.
+			s.GPUUtilInterval = time.Nanosecond
+		}
 		s.PCIe = livePCIeLinks(g, cfg, logf)
 		rt.close = closeUncore
 		rt.mon = monitor.New(cfg, g, s)
@@ -522,11 +527,18 @@ func startTelemetry(cfg config.Config, opts ...telemetry.Option) (*telemetry.Tel
 }
 
 func runOnce(ctx context.Context, rt *rig, tel *telemetry.Telemetry, rp *reporter) error {
-	req, err := rt.host.onceRequest(ctx)
-	if err != nil {
-		return err
+	var rep model.Report
+	var req engine.RunRequest
+	var err error
+	if rt.eng.Cfg.CollectiveStress {
+		rep, err = rt.collectiveStress(ctx, rt.host.calibrateGate())
+	} else {
+		req, err = rt.host.onceRequest(ctx)
+		if err != nil {
+			return err
+		}
+		rep, err = rt.eng.Run(ctx, req)
 	}
-	rep, err := rt.eng.Run(ctx, req)
 	if ctx.Err() == nil {
 		tel.RecordRunEnd(ctx, time.Now())
 	}
@@ -536,7 +548,7 @@ func runOnce(ctx context.Context, rt *rig, tel *telemetry.Telemetry, rp *reporte
 		}
 		return err
 	}
-	if needsIdleConfirm(req.Mode) {
+	if !rt.eng.Cfg.CollectiveStress && needsIdleConfirm(req.Mode) {
 		// Same race as the daemon's idle run: a workload that comes back
 		// mid-run is judged against idle baselines. The operator asked for
 		// this report, so it is still printed, but flagged and failed.

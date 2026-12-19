@@ -119,7 +119,9 @@ func (r *reporter) emit(rep model.Report) error {
 	for _, t := range rep.Baselines {
 		r.logf("hostping baseline %s", baseline.FormatTable(t))
 	}
-	if len(rep.Causes) == 0 {
+	if rep.Collective != nil {
+		r.logCollective(rep)
+	} else if len(rep.Causes) == 0 {
 		r.logf("hostping: no intra-host bottleneck (trigger=%s mode=%s paths=%d%s)", rep.Trigger, rep.Mode, len(rep.Paths), skippedSuffix(rep))
 		return firstErr
 	}
@@ -127,6 +129,32 @@ func (r *reporter) emit(rep model.Report) error {
 		r.logf("hostping diagnosis [%s] %s (%s): %s", c.Confidence, c.Code, c.Summary, c.Evidence)
 	}
 	return firstErr
+}
+
+// A uniform loss (or no eligible peers) leaves no advisory. Neither
+// observation can certify that the fabric has no bottleneck.
+func (r *reporter) logCollective(rep model.Report) {
+	var measured, compared, flagged int
+	for _, round := range rep.Collective.Rounds {
+		for _, p := range round.Paths {
+			measured++
+			if p.PeerBandwidthRatio > 0 {
+				compared++
+			}
+			if p.Asymmetric {
+				flagged++
+			}
+		}
+	}
+	verdict := "no asymmetry detected"
+	switch {
+	case compared == 0:
+		verdict = "no comparable paths"
+	case flagged > 0:
+		verdict = "asymmetry detected"
+	}
+	r.logf("hostping: collective stress: %s (solo=%d concurrent=%d compared=%d skipped=%d asymmetric=%d%s)",
+		verdict, len(rep.Paths), measured, compared, len(rep.Collective.Skipped), flagged, skippedSuffix(rep))
 }
 
 // appendLine opens the file for every report rather than holding it open, so

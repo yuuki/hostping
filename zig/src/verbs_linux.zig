@@ -1,5 +1,7 @@
 const std = @import("std");
 const sysio = @import("sysio.zig");
+const collective = @import("collective.zig");
+const abi = @import("abi.zig");
 const detail = @import("detail.zig");
 const gdr = @import("gdr.zig");
 const loopbuf = @import("loopbuf.zig");
@@ -364,7 +366,7 @@ fn freeAligned(buf: []align(4096) u8) void {
 
 /// The reason behind the last probe error (detail.zig), read through
 /// lastQpDetail. Each probe entry point clears it first.
-var qp_err_detail: detail.Detail = .{};
+threadlocal var qp_err_detail: detail.Detail = .{};
 
 pub fn lastQpDetail() []const u8 {
     return qp_err_detail.get();
@@ -375,7 +377,7 @@ fn storeLibcErrno() void {
 }
 
 /// The status of the last completion error timedWrite saw.
-var last_wc_status: u32 = 0;
+threadlocal var last_wc_status: u32 = 0;
 
 /// Whether the last loopbackVerbs failed at the port (portaddr.portFault).
 var last_port_fault: bool = false;
@@ -790,7 +792,58 @@ fn measure(qp_s: [*c]c.ibv_qp, qp_d: [*c]c.ibv_qp, cq: *c.ibv_cq, regions: Regio
     }
 }
 
-pub fn loopbackVerbs(device: []const u8, numa: i32, gpu_index: i32, gpu_bdf: []const u8, small_size: u32, large_size: u32, iters: u32, timeout_ms: u32, mem_warmup_ns: u64) !LoopResult {
+// Device and GDR runtime state belongs to the calling thread. Only the
+// registered regions and the QP/CQ of one path go to its polling thread.
+const Loopback = struct {
+    gpu: ?GpuAlloc,
+    dev: Dev,
+    cq: *c.ibv_cq,
+    qp_s: *c.ibv_qp,
+    qp_d: *c.ibv_qp,
+    tries: Attempts,
+    at: usize,
+    qp_setup_ns: u64,
+    regions: Regions,
+
+    fn deinit(self: *const Loopback) void {
+        // A timeout can leave a WRITE outstanding. Stop both QPs before
+        // deregistering or freeing anything they could still touch.
+        _ = c.ibv_destroy_qp(self.qp_s);
+        _ = c.ibv_destroy_qp(self.qp_d);
+        self.regions.deinit();
+        _ = c.ibv_destroy_cq(self.cq);
+        self.dev.deinit();
+        if (self.gpu) |g| g.mem.free();
+    }
+
+    fn warm(self: *const Loopback, ns: u64) u64 {
+        if (self.gpu != null or ns == 0) return 0;
+        const bufs = [_][]u8{ self.regions.bufs[0].?, self.regions.bufs[1].? };
+        return memwarm.run(&bufs, ns, memwarm.SystemClock{});
+    }
+
+    fn result(self: *const Loopback, m: Measured, warm_ns: u64, large_size: u32, smalls: []u64, larges: []u64) LoopResult {
+        const pg = self.tries.list[m.at].pg;
+        const small = sim.percentile(smalls, 50);
+        const large = sim.percentile(larges, 50);
+        return .{
+            .small_p50 = small,
+            .small_p99 = sim.percentile(smalls, 99),
+            .large_p50 = large,
+            .bw = sim.bandwidthBps(large_size, large, small),
+            .completions = @intCast(smalls.len),
+            .gpu_alloc_ns = if (self.gpu) |g| g.alloc_ns else 0,
+            .mr_reg_ns = self.regions.reg_ns,
+            .qp_setup_ns = self.qp_setup_ns + m.reconnect_ns,
+            .mem_warmup_ns = warm_ns,
+            .mode = pg.mode,
+            .port = pg.port,
+            .lid = pg.lid,
+        };
+    }
+};
+
+fn prepareLoopback(device: []const u8, numa: i32, gpu_index: i32, gpu_bdf: []const u8, large_size: u32) !Loopback {
     qp_err_detail.clear();
     last_port_fault = false;
 
@@ -800,14 +853,14 @@ pub fn loopbackVerbs(device: []const u8, numa: i32, gpu_index: i32, gpu_bdf: []c
     // memory endpoints.
     const bp = loopbuf.plan(large_size, gpu_index >= 0);
     const gpu: ?GpuAlloc = if (gpu_index >= 0) try allocGpu(gpu_bdf, bp.alloc_len) else null;
-    defer if (gpu) |g| g.mem.free();
+    errdefer if (gpu) |g| g.mem.free();
 
     const dev = try Dev.open(device);
-    defer dev.deinit();
+    errdefer dev.deinit();
     const tries = try Attempts.build(&dev, device);
 
     const cq = try dev.createCq(128, null);
-    defer _ = c.ibv_destroy_cq(cq);
+    errdefer _ = c.ibv_destroy_cq(cq);
 
     // mlx5 RoCE rejects a self-connected RC QP (dest_qpn == own qpn) at RTR.
     // Same-HCA loopback uses two QPs. IPv4-mapped dest GIDs often fail with
@@ -816,9 +869,9 @@ pub fn loopbackVerbs(device: []const u8, numa: i32, gpu_index: i32, gpu_bdf: []c
     // included.
     const t_qp = try timespecNs();
     const qp_s = try createRcQp(dev.pd, cq);
-    defer _ = c.ibv_destroy_qp(qp_s);
+    errdefer _ = c.ibv_destroy_qp(qp_s);
     const qp_d = try createRcQp(dev.pd, cq);
-    defer _ = c.ibv_destroy_qp(qp_d);
+    errdefer _ = c.ibv_destroy_qp(qp_d);
     const at = connectPair(qp_s, qp_d, tries.slice(), 0) orelse {
         qp_err_detail.append("after {d} {s}", .{ tries.n, tries.what });
         return error.Rtr;
@@ -827,41 +880,106 @@ pub fn loopbackVerbs(device: []const u8, numa: i32, gpu_index: i32, gpu_bdf: []c
 
     const access: c_int = c.IBV_ACCESS_LOCAL_WRITE | c.IBV_ACCESS_REMOTE_WRITE | c.IBV_ACCESS_REMOTE_READ;
 
-    // Released before the QPs, PD and device memory above (defer is LIFO).
     const regions = if (gpu) |g|
         try gpuRegions(dev.pd, g.mem, bp, access)
     else
         try hostRegions(dev.pd, bp, numa, access);
-    defer regions.deinit();
+    return .{
+        .gpu = gpu,
+        .dev = dev,
+        .cq = cq,
+        .qp_s = qp_s,
+        .qp_d = qp_d,
+        .tries = tries,
+        .at = at,
+        .qp_setup_ns = qp_setup_ns,
+        .regions = regions,
+    };
+}
 
-    // --mem-warmup: wake the endpoint node's memory right before measuring
-    // (memwarm.zig). Host buffers only; a GPU endpoint has none.
-    var warm_ns: u64 = 0;
-    if (gpu == null and mem_warmup_ns > 0) {
-        const bufs = [_][]u8{ regions.bufs[0].?, regions.bufs[1].? };
-        warm_ns = memwarm.run(&bufs, mem_warmup_ns, memwarm.SystemClock{});
-    }
-
+pub fn loopbackVerbs(device: []const u8, numa: i32, gpu_index: i32, gpu_bdf: []const u8, small_size: u32, large_size: u32, iters: u32, timeout_ms: u32, mem_warmup_ns: u64) !LoopResult {
+    const loop = try prepareLoopback(device, numa, gpu_index, gpu_bdf, large_size);
+    defer loop.deinit();
+    const warm_ns = loop.warm(mem_warmup_ns);
     const n: usize = if (iters == 0) 8 else @min(iters, 512);
     var smalls: [512]u64 = undefined;
     var larges: [512]u64 = undefined;
-    const m = try measure(qp_s, qp_d, cq, regions, tries.slice(), at, small_size, large_size, timeout_ms, smalls[0..n], larges[0..n]);
-    const pg = tries.list[m.at].pg;
+    const m = try measure(loop.qp_s, loop.qp_d, loop.cq, loop.regions, loop.tries.slice(), loop.at, small_size, large_size, timeout_ms, smalls[0..n], larges[0..n]);
+    const pg = loop.tries.list[m.at].pg;
     if (pg.isInfiniBand()) cacheMode(device, pg.port, pg.mode);
-    return .{
-        .small_p50 = sim.percentile(smalls[0..n], 50),
-        .small_p99 = sim.percentile(smalls[0..n], 99),
-        .large_p50 = sim.percentile(larges[0..n], 50),
-        .bw = sim.bandwidthBps(large_size, sim.percentile(larges[0..n], 50), sim.percentile(smalls[0..n], 50)),
-        .completions = @intCast(n),
-        .gpu_alloc_ns = if (gpu) |g| g.alloc_ns else 0,
-        .mr_reg_ns = regions.reg_ns,
-        .qp_setup_ns = qp_setup_ns + m.reconnect_ns,
-        .mem_warmup_ns = warm_ns,
-        .mode = pg.mode,
-        .port = pg.port,
-        .lid = pg.lid,
+    return loop.result(m, warm_ns, large_size, smalls[0..n], larges[0..n]);
+}
+
+const Stream = struct {
+    loop: Loopback,
+    req: *const abi.LoopbackReq,
+    iters: usize,
+    smalls: [512]u64 = undefined,
+    larges: [512]u64 = undefined,
+    start: u64 = 0,
+    end: u64 = 0,
+    warm_ns: u64 = 0,
+    failure: ?anyerror = null,
+    reason: detail.Detail = .{},
+
+    pub fn now(_: *Stream) !u64 {
+        return timespecNs();
+    }
+
+    pub fn warm(self: *Stream) void {
+        self.warm_ns = self.loop.warm(self.req.mem_warmup_ns);
+    }
+
+    pub fn pair(self: *Stream, index: ?usize, progress: *collective.Progress) !void {
+        const l = &self.loop;
+        const req = self.req;
+        const sm = try timedWrite(l.qp_s, l.cq, l.regions.src, l.regions.dst, req.small_size, req.timeout_ms);
+        progress.completed();
+        const lg = try timedWrite(l.qp_s, l.cq, l.regions.src, l.regions.dst, req.large_size, req.timeout_ms);
+        progress.completed();
+        if ((try timespecNs()) - self.start > @as(u64, req.timeout_ms) * 1_000_000) return error.RoundTimeout;
+        if (index) |i| {
+            self.smalls[i] = sm;
+            self.larges[i] = lg;
+        }
+    }
+
+    pub fn fail(self: *Stream, err: anyerror) void {
+        self.failure = err;
+        self.reason = qp_err_detail.save();
+    }
+};
+
+pub fn collectiveVerbs(reqs: []const abi.LoopbackReq, out: []LoopResult, failed: *usize) !void {
+    qp_err_detail.clear();
+    const streams = try std.heap.c_allocator.alloc(Stream, reqs.len);
+    defer std.heap.c_allocator.free(streams);
+    var opened: usize = 0;
+    defer for (streams[0..opened]) |*s| s.loop.deinit();
+    for (streams, reqs, 0..) |*s, *req, i| {
+        failed.* = i;
+        const device = std.mem.sliceTo(&req.device, 0);
+        const bdf = std.mem.sliceTo(&req.gpu_bdf, 0);
+        s.* = .{
+            .loop = try prepareLoopback(device, req.numa_node, req.gpu_index, bdf, req.large_size),
+            .req = req,
+            .iters = req.iters,
+        };
+        opened += 1;
+    }
+
+    // The solo run established the IB addressing mode. Retrying one
+    // stream in isolation here would invalidate the common timing window.
+    qp_err_detail.clear();
+    collective.run(streams) catch |err| {
+        const cause = collective.failure(streams, err, failed);
+        if (failed.* < streams.len) qp_err_detail.restore(streams[failed.*].reason);
+        return cause;
     };
+    for (streams, out) |*s, *res| {
+        const m = Measured{ .at = s.loop.at, .reconnect_ns = 0 };
+        res.* = s.loop.result(m, s.warm_ns, s.req.large_size, s.smalls[0..s.iters], s.larges[0..s.iters]);
+    }
 }
 
 const IbvRegDmabufMr = *const fn (pd: *c.ibv_pd, offset: u64, length: usize, iova: u64, fd: c_int, access: c_int) callconv(.c) ?*c.ibv_mr;

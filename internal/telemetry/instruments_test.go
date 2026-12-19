@@ -136,6 +136,10 @@ func recordEverything(tel *Telemetry) {
 	ctx := context.Background()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	tel.RecordReport(ctx, fullReport())
+	tel.RecordReport(ctx, model.Report{
+		Started: at, Collective: &model.CollectiveSummary{},
+		Causes: []model.RootCause{{Code: model.CauseCollectiveContention, Confidence: model.ConfidenceMedium}},
+	})
 	tel.RecordDrift(ctx, []model.PathDrift{{
 		RNIC: "rnic0", Endpoint: "gpu0", Status: model.DriftDrifted,
 		Changes: []model.DriftChange{{Signal: model.DriftBandwidth, Change: 0.07, Threshold: 0.05}},

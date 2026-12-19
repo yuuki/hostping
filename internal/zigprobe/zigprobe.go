@@ -143,6 +143,10 @@ func callLoopback(rnic model.RNIC, ep model.Endpoint, req C.hostping_loopback_re
 		}
 		return model.PathMeasurement{}, err
 	}
+	return loopbackResult(rnic, ep, &res), nil
+}
+
+func loopbackResult(rnic model.RNIC, ep model.Endpoint, res *C.hostping_loopback_res) model.PathMeasurement {
 	return model.PathMeasurement{
 		RNIC:          rnic.ID,
 		Endpoint:      ep.ID,
@@ -161,7 +165,7 @@ func callLoopback(rnic model.RNIC, ep model.Endpoint, req C.hostping_loopback_re
 			Port: int(res.port_num),
 			LID:  int(res.lid),
 		},
-	}, nil
+	}
 }
 
 func (p Prober) loopbackReq(rnic model.RNIC, ep model.Endpoint, small, large, timeout uint32) C.hostping_loopback_req {

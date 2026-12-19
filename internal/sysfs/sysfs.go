@@ -120,7 +120,7 @@ func ParseCPUList(s string) ([]int, error) {
 //     CXL, HBM, GPU memory).
 //
 // Callers decide what each case means to them: the monitor's CPU load treats
-// an unreadable cpulist as a node without CPUs, topology's package lookup
+// an unreadable cpulist as missing ticks (unknown for collective stress), topology's package lookup
 // treats it as an error, and discovery treats an empty one as memory-only.
 type Node struct {
 	ID       int    // N of nodeN

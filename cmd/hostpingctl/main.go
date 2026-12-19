@@ -31,11 +31,11 @@ func main() {
 		}
 		return
 	}
-	cfg := config.Defaults()
-	fs := flag.NewFlagSet("hostpingctl "+cmd, flag.ExitOnError)
-	cfg.RegisterFlags(fs)
-	_ = cfg.Parse(fs, os.Args[2:])
-	cfg.Once = true
+	cfg, err := parseCommand(cmd, os.Args[2:], flag.ExitOnError)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	switch cmd {
 	case "diagnose", "once":
 		if err := agent.Run(cfg); err != nil {
@@ -58,11 +58,37 @@ func main() {
 	}
 }
 
+func parseCommand(cmd string, args []string, handling flag.ErrorHandling) (config.Config, error) {
+	cfg := config.Defaults()
+	fs := flag.NewFlagSet("hostpingctl "+cmd, handling)
+	cfg.RegisterFlags(fs)
+	if cmd == "diagnose" {
+		cfg.RegisterDiagnoseFlags(fs)
+	}
+	if err := cfg.Parse(fs, args); err != nil {
+		return cfg, err
+	}
+	// The shared --once flag must never turn a CLI command into a daemon.
+	cfg.Once = true
+	if cmd == "diagnose" || cmd == "once" {
+		// A positional argument stops flag parsing. Never let a stray
+		// "false" silently discard a subsequent --sim or scheduler gate.
+		if fs.NArg() != 0 {
+			return cfg, fmt.Errorf("unexpected argument %q (use --flag=false for boolean flags)", fs.Arg(0))
+		}
+		if !cfg.Sim && cfg.SimFault != "" {
+			return cfg, fmt.Errorf("--fault requires --sim")
+		}
+	}
+	return cfg, nil
+}
+
 func usage() {
 	fmt.Fprintf(os.Stderr, `hostpingctl — Hostping (NSDI'23 / ToN'24) operator CLI
 
 Usage:
   hostpingctl diagnose --sim [--fault rnic_pcie:rnic0]
+  hostpingctl diagnose --collective-stress  # drained, idle host only
   hostpingctl diagnose --baseline local_mem=270Gbps,1400ns
   hostpingctl diagnose --baseline-file baselines.json
   hostpingctl diagnose              # live sysfs + ibverbs; fails closed without RNICs

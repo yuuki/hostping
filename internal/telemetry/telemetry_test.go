@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -626,6 +627,29 @@ func TestRecordReportMutualTimeoutRatio(t *testing.T) {
 	for k, v := range want {
 		if g, ok := got[k]; !ok || g != v {
 			t.Errorf("timeout_ratio[%s] = %v (present %v), want %v", k, g, ok, v)
+		}
+	}
+}
+
+func TestCollectiveTimestampDistinguishesOneShotReports(t *testing.T) {
+	const name = "hostping.collective.contention_timestamp"
+	const labels = "code=collective_contention,confidence=medium"
+	for _, sec := range []int64{100, 200} {
+		tel, reader := newTestTelemetry(t)
+		rep := model.Report{Started: time.Unix(sec, 0), Elapsed: 500 * time.Millisecond, Collective: &model.CollectiveSummary{}}
+		tel.RecordReport(t.Context(), rep)
+		if _, ok := collect(t, reader)[name]; ok {
+			t.Fatal("timestamp without a contention finding")
+		}
+		c := model.RootCause{Code: model.CauseCollectiveContention, Confidence: model.ConfidenceMedium}
+		rep.Causes = []model.RootCause{c, c}
+		tel.RecordReport(t.Context(), rep)
+		ms := collect(t, reader)
+		if got := gaugeFloat(t, ms, name); len(got) != 1 || got[labels] != float64(sec)+.5 {
+			t.Fatalf("timestamp: %v", got)
+		}
+		if got := sumInt(t, ms, "hostping.diagnosis.count")[labels]; got != 2 {
+			t.Errorf("causes=%d", got)
 		}
 	}
 }
