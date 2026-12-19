@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -41,7 +42,12 @@ func TestCollectiveFailsClosed(t *testing.T) {
 	if rows, err := p.Collective(t.Context(), targets, 4096, 4096); !errors.Is(err, model.ErrProbe) || rows != nil {
 		t.Errorf("invalid sizes: %v %v", rows, err)
 	}
-	if rows, err := p.Collective(t.Context(), targets, 1, 4096); !errors.Is(err, model.ErrNoDevice) || !strings.Contains(err.Error(), "rnic0->mem0") || rows != nil {
+	wantDetail := "rnic0->mem0"
+	if runtime.GOOS != "linux" {
+		// The verbs stub rejects the whole round before opening any device.
+		wantDetail = "CollectiveRound: NoDevice"
+	}
+	if rows, err := p.Collective(t.Context(), targets, 1, 4096); !errors.Is(err, model.ErrNoDevice) || !strings.Contains(err.Error(), wantDetail) || rows != nil {
 		t.Errorf("absent device: %v %v", rows, err)
 	}
 }
