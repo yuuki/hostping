@@ -854,6 +854,8 @@ type topology struct {
 	RNICs     []model.RNIC         `json:"rnics"`
 	Excluded  []model.ExcludedRNIC `json:"excluded"`
 	Paths     []model.Path         `json:"paths"`
+	GPUPeers  []model.GPUPeer      `json:"gpu_peers"`
+	CXLMemory []model.CXLMemory    `json:"cxl_memory"`
 }
 
 func fullTopology() topology {
@@ -888,14 +890,15 @@ func fullTopology() topology {
 			CapacityAssumed: true,
 		}, {}},
 		Endpoints: []model.Endpoint{{
-			ID:       "gpu0",
-			Kind:     model.EndpointGPU,
-			Index:    3,
-			Socket:   1,
-			RootPort: "rp.0",
-			NUMA:     2,
-			PCIeBDF:  "0000:17:00.0",
-			Switch:   "sw.0",
+			ID:         "gpu0",
+			Kind:       model.EndpointGPU,
+			Index:      3,
+			Socket:     1,
+			RootPort:   "rp.0",
+			NUMA:       2,
+			PCIeBDF:    "0000:17:00.0",
+			Switch:     "sw.0",
+			C2CEnabled: new(false),
 		}, {}},
 		RNICs: []model.RNIC{{
 			ID:         "rnic0",
@@ -924,6 +927,14 @@ func fullTopology() topology {
 			Distance:   model.DistanceSameSwitch,
 			Affinitive: true,
 		}, {}},
+		GPUPeers: []model.GPUPeer{
+			{Source: "gpu0", Target: "gpu1", Kind: model.PeerNVLink, NVLinks: 4},
+			{Source: "gpu2", Target: "gpu3", Kind: model.PeerXGMI},
+		},
+		CXLMemory: []model.CXLMemory{{
+			Device: "mem0", PCIeBDF: "0000:31:00.0", RootPort: "rp.0000:30:00.0",
+			RAMBytes: new(uint64(64 << 30)), PMEMBytes: new(uint64(0)),
+		}, {Device: "mem1"}},
 	}
 }
 

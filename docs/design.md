@@ -701,6 +701,57 @@ An RNIC's own PCIe link is always judged by that RNIC alone.
 
 ## Discovery
 
+### GPU interconnects and CXL memory
+
+On a live host, `hostpingctl topology` adds the following inventory after
+discovering the RDMA graph. It queries only GPUs already in `endpoints`,
+so a GPU without a discoverable PCI root port is still outside the graph.
+An absent field or pair means unknown. The daemon does not collect this
+inventory. With `--sim` or `--topology-file` the command prints only the
+selected graph, without consulting the local drivers.
+
+- `gpu_peers` lists each confirmed GPU pair once. `source` and `target` are
+  endpoint IDs in discovery order. The connection is undirected.
+  - For `kind: nvlink`, `nvlinks` is the bonded count in the matching
+    `NV#` cells of `nvidia-smi topo -m`. The driver indices are matched
+    to endpoints by full PCI address, including the domain. Discovery
+    checks the matrix's GPU labels and rechecks the index-to-address
+    mapping before reporting peers. A change discards the NVLink pairs.
+    The matrix cannot distinguish a direct connection from one through
+    NVSwitch or identify individual links and switches.
+  - For `kind: xgmi`, Linux KFD reports an enabled XGMI I/O link in
+    each direction. The GPU's DRM render node identifies its PCI device.
+    KFD's `generation_id` must be readable and unchanged across the scan.
+    On GPUs exposing `current_compute_partition`, only `SPX` represents
+    the whole GPU. Ambiguous mappings, indirect KFD `p2p_links` and CPU
+    nodes are excluded.
+- `endpoints[].c2c_enabled` is the GPU's `c2c.mode` from `nvidia-smi`.
+  A driver reporting `Disabled` yields `false`. An unsupported mode is
+  omitted. The mode alone cannot identify the CPU peer or a DMA route.
+- `cxl_memory` lists Linux CXL memory devices from `/sys/bus/cxl/devices/memN`.
+  The `device` name belongs to the CXL bus and can coincide with a hostping
+  memory endpoint ID. `pcie_bdf` and `root_port` describe the PCI attachment
+  where visible, including root ports outside the probed graph. `ram_bytes`
+  and `pmem_bytes` are the reported volatile and persistent partition sizes.
+  A zero describes that partition only. On Linux 6.18, uninitialized media
+  can appear to have one byte of volatile memory. In that case both sizes
+  are omitted. These fields do not say how many bytes are online.
+  The device's `numa_node` describes host PCI proximity, so discovery
+  cannot use it to assign the memory to a NUMA node. An empty CPU list
+  alone cannot distinguish CXL from HBM.
+
+When loading a topology file, each pair must name two distinct GPU endpoints
+and appear only once, in either order. NVLink requires a positive `nvlinks`
+count. XGMI has no such count. Only GPU endpoints can carry `c2c_enabled`.
+Each CXL device must have a unique `memN` name. Its optional `pcie_bdf`
+must include the PCI domain.
+
+A GPU loopback reads and writes the same GPU through an RNIC. Its result
+cannot establish the health of a GPU pair. Inventory adds no probe targets
+or hops to `paths` or `links`, and has no effect on Algorithm 1, baselines,
+saved state or metrics. Localizing faults on these connections will require
+measurements that identify the transport, both endpoints and the route used.
+
 ### Sub-NUMA clustering
 
 Sub-NUMA clustering (Intel SNC, AMD NPS > 1) splits one CPU package into

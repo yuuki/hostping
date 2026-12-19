@@ -66,7 +66,8 @@
       "root_port": "rp.0",
       "numa": 2,
       "pcie_bdf": "0000:17:00.0",
-      "switch": "sw.0"
+      "switch": "sw.0",
+      "c2c_enabled": false
     },
     {
       "id": "",
@@ -131,6 +132,31 @@
       "link_ids": null,
       "distance": 0,
       "affinitive": false
+    }
+  ],
+  "gpu_peers": [
+    {
+      "source": "gpu0",
+      "target": "gpu1",
+      "kind": "nvlink",
+      "nvlinks": 4
+    },
+    {
+      "source": "gpu2",
+      "target": "gpu3",
+      "kind": "xgmi"
+    }
+  ],
+  "cxl_memory": [
+    {
+      "device": "mem0",
+      "pcie_bdf": "0000:31:00.0",
+      "root_port": "rp.0000:30:00.0",
+      "ram_bytes": 68719476736,
+      "pmem_bytes": 0
+    },
+    {
+      "device": "mem1"
     }
   ]
 }

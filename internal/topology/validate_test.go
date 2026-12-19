@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yuuki/hostping/internal/model"
 )
 
 // validGraph is the smallest topology the engine can actually probe.
@@ -137,6 +139,53 @@ func TestLoadFileRejectsMalformed(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "topology") {
 				t.Errorf("error = %q, want it to name the topology file", err)
+			}
+		})
+	}
+}
+
+func TestLoadFileRejectsInvalidInventory(t *testing.T) {
+	nv := model.GPUPeer{Source: "gpu0", Target: "gpu1", Kind: model.PeerNVLink, NVLinks: 4}
+	xgmi := model.GPUPeer{Source: "gpu2", Target: "gpu3", Kind: model.PeerXGMI}
+	mem := model.CXLMemory{Device: "mem0"}
+	for _, tc := range []struct {
+		name   string
+		change func(*Graph)
+		want   string
+	}{
+		{"missing GPU", func(g *Graph) { g.GPUPeers[0].Target = "missing" }, "GPU endpoint"},
+		{"memory peer", func(g *Graph) { g.GPUPeers[0].Source = "mem0" }, "GPU endpoint"},
+		{"self-link", func(g *Graph) { g.GPUPeers[0].Target = "gpu0" }, "self-link"},
+		{"reverse pair", func(g *Graph) {
+			g.GPUPeers[1].Source, g.GPUPeers[1].Target = "gpu1", "gpu0"
+		}, "duplicate GPU pair"},
+		{"unknown kind", func(g *Graph) { g.GPUPeers[0].Kind = "unknown" }, "unknown kind"},
+		{"negative count", func(g *Graph) { g.GPUPeers[0].NVLinks = -3 }, "positive nvlinks"},
+		{"missing count", func(g *Graph) { g.GPUPeers[0].NVLinks = 0 }, "positive nvlinks"},
+		{"XGMI count", func(g *Graph) { g.GPUPeers[1].NVLinks = 1 }, "xgmi cannot have nvlinks"},
+		{"C2C on memory", func(g *Graph) {
+			for i, e := range g.Endpoints {
+				if e.ID == "mem0" {
+					g.Endpoints[i].C2CEnabled = new(false)
+				}
+			}
+		}, "c2c_enabled"},
+		{"missing device", func(g *Graph) { g.CXLMemory[0].Device = "" }, "invalid device"},
+		{"invalid device", func(g *Graph) { g.CXLMemory[0].Device = "memX" }, "invalid device"},
+		{"duplicate device", func(g *Graph) { g.CXLMemory = append(g.CXLMemory, mem) }, "duplicate device"},
+		{"short PCI address", func(g *Graph) { g.CXLMemory[0].PCIeBDF = "31:00.0" }, "invalid pcie_bdf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := Fig2()
+			g.GPUPeers = []model.GPUPeer{nv, xgmi}
+			g.CXLMemory = []model.CXLMemory{mem}
+			tc.change(&g)
+			data, err := json.Marshal(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadFile(writeGraph(t, string(data))); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want error containing %q", err, tc.want)
 			}
 		})
 	}
