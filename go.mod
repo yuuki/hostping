@@ -3,7 +3,6 @@ module github.com/yuuki/hostping
 go 1.27.5
 
 require (
-	github.com/NVIDIA/go-nvml v0.13.5-1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/exporter-toolkit v0.21.0
 	github.com/rs/zerolog v1.35.1

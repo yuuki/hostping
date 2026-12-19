@@ -1,5 +1,3 @@
-github.com/NVIDIA/go-nvml v0.13.5-1 h1:Bo6WardsdQ6VXg65nci+6vrGMZGUjsSmJ2HJSYIfqg8=
-github.com/NVIDIA/go-nvml v0.13.5-1/go.mod h1:fEymWBlTqky9Flgv5Aj3EFVdRqzxZjKl/TngyRcZAoI=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/cenkalti/backoff/v7 v7.0.3 h1:oJlXCmDgfNcGYViwioz1cZ1kHebejP4OLfJ/gqMQVWA=
