@@ -15,7 +15,6 @@ package drift
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -220,35 +219,6 @@ type Event struct {
 	To        string `json:"to"`
 }
 
-// signal is one tracked reading: where it lives in a Reading, and which
-// direction is worse.
-type signal struct {
-	name  model.DriftSignal
-	value func(Reading) float64
-	// higherIsWorse is false for bandwidth.
-	higherIsWorse bool
-}
-
-var signals = []signal{
-	{model.DriftBandwidth, func(r Reading) float64 { return r.BandwidthBPS }, false},
-	{model.DriftLatencyP50, func(r Reading) float64 { return r.LatP50Ns }, true},
-	{model.DriftLatencyP99, func(r Reading) float64 { return r.LatP99Ns }, true},
-}
-
-// worse turns a value of s into one for which higher is worse, whatever the
-// signal: a bandwidth is negated.
-func (s signal) worse(v float64) float64 {
-	if s.higherIsWorse {
-		return v
-	}
-	return -v
-}
-
-// change is how far v lies on the worse side of ref, as a fraction of ref.
-func (s signal) change(ref, v float64) float64 {
-	return (s.worse(v) - s.worse(ref)) / ref
-}
-
 // PathIdent names one path of the running topology to the tracker.
 type PathIdent struct {
 	// RNIC and Endpoint are the IDs the report and the metrics carry.
@@ -363,13 +333,23 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 	t.f.LastDay = day
 
 	t.noteSoftware(day, sw, &res)
+	t.observePaths(day, newDay, samples, &res)
+	if n := t.expire(newDay); n > 0 {
+		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history of %d paths the topology has not had on %d days with a run", n, staleDays))
+	}
+	return res
+}
+
+// observePaths judges every path, including those without a clean sample.
+// The oldest reference behind a finding sets the start of the software history.
+func (t *Tracker) observePaths(day int, newDay bool, samples []Sample, res *Result) {
 	bySample := make(map[[2]string]Reading, len(samples))
 	for _, s := range samples {
 		bySample[[2]string{s.RNIC, s.Endpoint}] = s.Reading
 	}
 	var findings []model.DriftFinding
 	probes := probeChanges{restarted: map[string]int{}, resumed: map[string]int{}}
-	oldest := -1 // the first day of the oldest reference behind a finding
+	oldest := maxDay
 	for _, p := range t.paths {
 		h := t.entry(p)
 		if h == nil {
@@ -386,20 +366,16 @@ func (t *Tracker) Observe(now time.Time, samples []Sample, sw Software) Result {
 		res.Paths = append(res.Paths, pd)
 		findings = append(findings, fs...)
 		res.Logs = append(res.Logs, logs...)
-		if len(fs) > 0 && (oldest < 0 || h.Ref.From < oldest) {
-			oldest = h.Ref.From
+		if len(fs) > 0 {
+			oldest = min(oldest, h.Ref.From)
 		}
 	}
-	probes.log(&res)
-	if n := t.expire(newDay); n > 0 {
-		res.Logs = append(res.Logs, fmt.Sprintf("dropped the history of %d paths the topology has not had on %d days with a run", n, staleDays))
-	}
+	probes.log(res)
 	var changes []model.DriftSoftwareChange
-	if oldest >= 0 {
+	if len(findings) > 0 {
 		changes = t.softwareSince(oldest)
 	}
 	res.Summary = summarize(res.Paths, findings, changes)
-	return res
 }
 
 // clockBehind reports whether the clock, at day, reads earlier than what
@@ -678,28 +654,27 @@ func (f *File) addEvent(e Event) {
 // first. Firmware changes of several RNICs from one version to another on
 // one day are one entry that counts the RNICs.
 func (t *Tracker) softwareSince(from int) []model.DriftSoftwareChange {
+	type firmwareChange struct {
+		day      int
+		from, to string
+	}
+	firmwareIndex := make(map[firmwareChange]int)
 	var out []model.DriftSoftwareChange
 	for _, e := range t.f.Events {
 		if e.Day < from {
 			continue
 		}
 		c := model.DriftSoftwareChange{On: dateOf(e.Day), Component: e.Component, From: e.From, To: e.To}
-		if e.Component != model.DriftComponentFirmware {
-			out = append(out, c)
-			continue
-		}
-		c.Devices = 1
-		merged := false
-		for i := range out {
-			if o := &out[i]; o.Component == c.Component && o.On == c.On && o.From == c.From && o.To == c.To {
-				o.Devices++
-				merged = true
-				break
+		if e.Component == model.DriftComponentFirmware {
+			key := firmwareChange{e.Day, e.From, e.To}
+			if i, ok := firmwareIndex[key]; ok {
+				out[i].Devices++
+				continue
 			}
+			firmwareIndex[key] = len(out)
+			c.Devices = 1
 		}
-		if !merged {
-			out = append(out, c)
-		}
+		out = append(out, c)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].On < out[j].On })
 	return out
@@ -838,223 +813,6 @@ func (h *PathHistory) recent(day int) []Day {
 		start--
 	}
 	return h.Days[start:end]
-}
-
-// threshold is the change the signal s of the path has to reach to be judged
-// drifted: th, or noiseK times the scatter of its window when that is more.
-// It is computed anew from the window with every run and is never frozen:
-// a threshold taken from a young window is too rough to hold a verdict for
-// months. For a signal that is drifted the scatter is read with less slack
-// (staySlack).
-func (h *PathHistory) threshold(s signal, th float64, drifted bool) float64 {
-	ref := s.value(h.Ref.Reading)
-	xs := make([]float64, len(h.Days))
-	for i, d := range h.Days {
-		xs[i] = s.worse(s.value(d.Reading))
-	}
-	slack := float64(enterSlack)
-	if drifted {
-		slack = staySlack
-	}
-	return math.Max(th, noiseK*scatter(xs, s.worse(ref), slack)/ref)
-}
-
-// judge is the path's state at day and the findings of its drifted signals.
-// It updates the verdicts in h and returns a log line per signal that
-// drifted or stopped being drifted.
-//
-// A signal becomes drifted when the median of its recent days has moved by
-// its threshold. It stops when that median is back inside half the
-// threshold and at most one of the recent days still reads worse than the
-// reference by the whole of it. Half the threshold, so that a level that
-// sits near the threshold does not change its verdict with every day's
-// noise. And the single days, so that a device that is degraded on some
-// days and fine on others is not reported as recovered in a week in which
-// the fine days are the majority.
-func (t *Tracker) judge(p PathIdent, h *PathHistory, day int) (model.PathDrift, []model.DriftFinding, []string) {
-	pd := model.PathDrift{RNIC: p.RNIC, Endpoint: p.Endpoint}
-	if h.Ref == nil {
-		pd.Reason = model.DriftCollectingReference
-		return pd, nil, nil
-	}
-	recent := h.recent(day)
-	if len(recent) < minRecentDays {
-		pd.Reason = model.DriftFewRecentDays
-		return pd, nil, nil
-	}
-	pd.Status = model.DriftStable
-	cur := medianReading(readings(recent), minRecentDays)
-	var findings []model.DriftFinding
-	var logs []string
-	for _, s := range signals {
-		ref, now := s.value(h.Ref.Reading), s.value(cur)
-		change := s.change(ref, now)
-		v, was := h.Drifted[s.name]
-		bar := h.threshold(s, t.th, was)
-		pd.Changes = append(pd.Changes, model.DriftChange{Signal: s.name, Change: change, Threshold: bar})
-		worseDays := 0
-		for _, d := range recent {
-			if s.change(ref, s.value(d.Reading)) >= bar {
-				worseDays++
-			}
-		}
-		switch {
-		case !was && change < bar:
-			continue
-		case was && change < bar/2 && worseDays <= 1:
-			delete(h.Drifted, s.name)
-			how := "recovered"
-			if change >= v.Threshold/2 {
-				// The path has not moved back: the threshold has moved up.
-				how = fmt.Sprintf("is no longer counted as drifted, with the threshold now at %.1f%% (--drift-th was raised, or the path has shown that it scatters)", bar*100)
-			}
-			logs = append(logs, fmt.Sprintf("%s->%s %s %s: %s against its reference %s (%+.1f%%), drifted since %s",
-				p.RNIC, p.Endpoint, s.name, how, formatValue(s, now), formatValue(s, ref), signed(s, change)*100, dateOf(v.Since)))
-			continue
-		case !was:
-			v = Verdict{Since: day, Threshold: bar}
-			if h.Drifted == nil {
-				h.Drifted = map[model.DriftSignal]Verdict{}
-			}
-			h.Drifted[s.name] = v
-		}
-		pd.Status = model.DriftDrifted
-		f := model.DriftFinding{
-			RNIC: p.RNIC, Endpoint: p.Endpoint, Signal: s.name,
-			Change: change, Threshold: bar, WorseDays: worseDays, RecentDays: len(recent),
-			Reference: ref, Recent: now,
-			ReferenceFrom: dateOf(h.Ref.From), ReferenceTo: dateOf(h.Ref.To),
-			RecentFrom: dateOf(recent[0].Day), RecentTo: dateOf(recent[len(recent)-1].Day),
-			Since:       dateOf(v.Since),
-			Temperature: temperature(p, h.Ref.Reading, cur),
-		}
-		var stepDay int
-		f.Shape, stepDay = shapeOf(s, h.Days, math.Abs(now-ref))
-		if f.Shape == model.DriftShapeStep {
-			f.StepOn = dateOf(stepDay)
-		}
-		findings = append(findings, f)
-		if !was {
-			logs = append(logs, "drifted: "+FormatFinding(f)+formatChanges(t.softwareSince(h.Ref.From)))
-		}
-	}
-	return pd, findings, logs
-}
-
-// signed is change as a change of the reading itself: negative for a
-// bandwidth that fell, positive for a latency that rose.
-func signed(s signal, change float64) float64 {
-	if s.higherIsWorse {
-		return change
-	}
-	return -change
-}
-
-// formatValue spells a reading of s with its unit.
-func formatValue(s signal, v float64) string {
-	if s.name == model.DriftBandwidth {
-		return fmt.Sprintf("%.2f Gb/s", v/1e9)
-	}
-	return fmt.Sprintf("%.0f ns", v)
-}
-
-// FormatFinding is the one-line form of f for the log.
-func FormatFinding(f model.DriftFinding) string {
-	s := signals[0]
-	for _, c := range signals {
-		if c.name == f.Signal {
-			s = c
-		}
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s->%s %s %s against its reference %s (%+.1f%%, threshold %.1f%%; reference %s..%s, recent %s..%s, %d of %d recent days worse by the threshold), shape %s",
-		f.RNIC, f.Endpoint, f.Signal, formatValue(s, f.Recent), formatValue(s, f.Reference), signed(s, f.Change)*100, f.Threshold*100,
-		f.ReferenceFrom, f.ReferenceTo, f.RecentFrom, f.RecentTo, f.WorseDays, f.RecentDays, f.Shape)
-	if f.StepOn != "" {
-		fmt.Fprintf(&b, " on %s", f.StepOn)
-	}
-	fmt.Fprintf(&b, ", temperature %s", f.Temperature.Status)
-	if f.Temperature.Reason != "" {
-		fmt.Fprintf(&b, " (%s)", f.Temperature.Reason)
-	}
-	for _, d := range f.Temperature.Devices {
-		fmt.Fprintf(&b, " %s %.0f->%.0f C", d.Device, d.ReferenceC, d.RecentC)
-	}
-	return b.String()
-}
-
-// formatChanges spells software changes for the log, after a finding.
-func formatChanges(cs []model.DriftSoftwareChange) string {
-	var b strings.Builder
-	for _, c := range cs {
-		fmt.Fprintf(&b, "; %s %s %s -> %s", c.On, c.Component, c.From, c.To)
-		if c.Devices > 0 {
-			fmt.Fprintf(&b, " (%d RNICs)", c.Devices)
-		}
-	}
-	return b.String()
-}
-
-// temperature compares the temperature of the path's devices in the
-// reference days (ref) with that in the recent days (cur). Only a device read
-// on both sides is compared, and the verdict is steady only when every device
-// of the path that can have a sensor was.
-func temperature(p PathIdent, ref, cur Reading) model.DriftTemperature {
-	type device struct {
-		id       string
-		ref, cur *float64
-	}
-	devs := []device{{p.RNIC, ref.TempRNIC, cur.TempRNIC}}
-	if p.EndpointSensor {
-		devs = append(devs, device{p.Endpoint, ref.TempEndpoint, cur.TempEndpoint})
-	}
-	out := model.DriftTemperature{Status: model.DriftTempSteady}
-	missing := ""
-	for _, d := range devs {
-		switch {
-		case d.ref != nil && d.cur != nil:
-			out.Devices = append(out.Devices, model.DriftDeviceTemp{Device: d.id, ReferenceC: *d.ref, RecentC: *d.cur})
-			if *d.cur-*d.ref >= thermalRiseC {
-				out.Status = model.DriftTempRose
-			}
-		case missing != "":
-		case d.ref == nil && d.cur == nil:
-			missing = d.id + ": " + model.DriftTempNoSensor
-		case d.ref == nil:
-			missing = d.id + ": " + model.DriftTempNoReference
-		default:
-			missing = d.id + ": " + model.DriftTempNoRecent
-		}
-	}
-	if out.Status != model.DriftTempRose && missing != "" {
-		out.Status, out.Reason = model.DriftTempUnknown, missing
-	}
-	return out
-}
-
-// shapeOf reads how the signal s moved over the daily values ds, given the
-// size of its change against the reference (in the signal's unit). It
-// returns the first day at the new level for a step.
-func shapeOf(s signal, ds []Day, change float64) (model.DriftShape, int) {
-	if len(ds) < minShapeDays {
-		return model.DriftShapeUnknown, 0
-	}
-	// worse holds the daily values with "higher is worse" for every signal,
-	// and times the days they are of.
-	worse, times := make([]float64, len(ds)), make([]float64, len(ds))
-	for i, d := range ds {
-		worse[i], times[i] = s.worse(s.value(d.Reading)), float64(d.Day)
-	}
-	// A step must carry most of the change and describe the window better
-	// than a straight line does. The second test is what keeps a decline
-	// that began inside the window from reading as a step in its middle.
-	if at, rise, cost, ok := bestStep(worse); ok && rise >= stepShare*change && cost < lineCost(times, worse) {
-		return model.DriftShapeStep, ds[at].Day
-	}
-	if mannKendallZ(worse) >= trendZ {
-		return model.DriftShapeGradual, 0
-	}
-	return model.DriftShapeSustained, 0
 }
 
 // each calls fn for every history of the file: that of each path, and the
