@@ -28,11 +28,11 @@ You can also [build for simulation on macOS](building.md#native-macos-optional--
 
 Each [GitHub release](https://github.com/yuuki/hostping/releases/latest) provides
 a Debian package, an RPM, a tarball and `SHA256SUMS`. The examples use
-version 0.2.8. Download into an empty directory and check the hashes before
+version 0.3.0. Download into an empty directory and check the hashes before
 installing.
 
 ```bash
-gh release download v0.2.8 --repo yuuki/hostping \
+gh release download v0.3.0 --repo yuuki/hostping \
     --pattern 'hostping*' --pattern SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 ```
@@ -42,9 +42,9 @@ sha256sum -c --ignore-missing SHA256SUMS
 Install the package for your distribution.
 
 ```bash
-sudo apt install ./hostping_0.2.8_amd64.deb      # Debian, Ubuntu
+sudo apt install ./hostping_0.3.0_amd64.deb      # Debian, Ubuntu
 # or
-sudo dnf install ./hostping-0.2.8-1.x86_64.rpm   # RHEL, Rocky, Alma
+sudo dnf install ./hostping-0.3.0-1.x86_64.rpm   # RHEL, Rocky, Alma
 ```
 
 The package pulls in `libibverbs` and installs:
@@ -74,7 +74,7 @@ same files with `make docker-bin-amd64`, which writes them to
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-tar xzf hostping-0.2.8-linux-amd64.tar.gz    # hostping-0.2.8/ holds the files below
+tar xzf hostping-0.3.0-linux-amd64.tar.gz    # hostping-0.3.0/ holds the files below
 ```
 
 The commands below use the `bin/linux-amd64/` paths. From a tarball, take the
@@ -94,10 +94,10 @@ directory per release and a `current` symlink:
 ```
 
 ```bash
-install -d /opt/hostping/0.2.8
-install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl /opt/hostping/0.2.8/
-install -m 0644 bin/linux-amd64/libhostping_probe.so /opt/hostping/0.2.8/
-ln -sfn 0.2.8 /opt/hostping/current
+install -d /opt/hostping/0.3.0
+install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl /opt/hostping/0.3.0/
+install -m 0644 bin/linux-amd64/libhostping_probe.so /opt/hostping/0.3.0/
+ln -sfn 0.3.0 /opt/hostping/current
 install -m 0600 contrib/systemd/hostping.default /etc/default/hostping
 install -m 0644 contrib/systemd/hostping.service /etc/systemd/system/
 systemctl daemon-reload
