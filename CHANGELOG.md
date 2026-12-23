@@ -8,6 +8,8 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-23
+
 ### Added
 
 - On a live host, `hostpingctl topology` lists [GPU interconnects and CXL
