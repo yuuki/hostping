@@ -27,7 +27,7 @@ import (
 )
 
 // BuildInfo is this binary's build identity, including the version of the
-// Zig probe library it loaded.
+// Zig probe library linked into it.
 func BuildInfo() buildinfo.Info {
 	b := buildinfo.Get()
 	b.Zig = zigprobe.Version()

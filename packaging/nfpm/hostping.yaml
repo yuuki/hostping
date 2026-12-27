@@ -22,8 +22,8 @@ description: |
 homepage: https://github.com/yuuki/hostping
 license: Apache-2.0
 
-# The probe library links libibverbs.so.1 and needs IBVERBS_1.11 (rdma-core
-# 32); every artifact links against glibc 2.28 (GLIBC_VERSION in the
+# Both binaries link libibverbs.so.1 and need IBVERBS_1.11 (rdma-core 32);
+# they link against glibc 2.28 (GLIBC_VERSION in the
 # Makefile). See docs/releasing.md.
 overrides:
   deb:
@@ -36,9 +36,6 @@ overrides:
       - libibverbs >= 32
 
 contents:
-  # The binaries find libhostping_probe.so through an $ORIGIN rpath, so the
-  # three files share one directory. $ORIGIN is the resolved path of the
-  # executable, so the /usr/bin symlinks below still find the library.
   - src: bin/linux-amd64/hostping
     dst: /usr/lib/hostping/hostping
     file_info:
@@ -47,10 +44,6 @@ contents:
     dst: /usr/lib/hostping/hostpingctl
     file_info:
       mode: 0755
-  - src: bin/linux-amd64/libhostping_probe.so
-    dst: /usr/lib/hostping/libhostping_probe.so
-    file_info:
-      mode: 0644
   - src: /usr/lib/hostping/hostping
     dst: /usr/bin/hostping
     type: symlink

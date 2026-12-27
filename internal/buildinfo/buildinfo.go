@@ -101,7 +101,7 @@ func vcsCommit(settings []debug.BuildSetting) string {
 }
 
 // Line is the one-line version banner both binaries print, e.g.
-// "hostping 1.2.3 (commit abc1234, zig probe 0.2.0, go1.27.0)".
+// "hostping 1.2.3 (commit abc1234, zig probe 1.2.3, go1.27.0)".
 func (i Info) Line(program string) string {
 	zig := i.Zig
 	if zig == "" {

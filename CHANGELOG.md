@@ -8,6 +8,21 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Changed
+
+- The Zig probe library is linked into `hostping` and `hostpingctl`, so they
+  cannot run with probe code from another build. The tarball and packages no
+  longer contain `libhostping_probe.so`, and both binaries now link
+  `libibverbs.so.1` directly. A binary with a file capability no longer needs
+  an `ldconfig` entry; see [Upgrades](docs/operations.md#stopping-upgrading-and-rolling-back)
+  for removing an old one (#81).
+
+### Fixed
+
+- The `zig` label of `hostping.build.info` and the `zig probe` part of the
+  version output show the version of the build. They were always `0.2.0`
+  (#81).
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

@@ -1,13 +1,11 @@
 # hostping intra-host RDMA diagnosis agent.
 #
 # Install layout (see docs/operations.md):
-#   /opt/hostping/<version>/{hostping,hostpingctl,libhostping_probe.so}
+#   /opt/hostping/<version>/{hostping,hostpingctl}
 #   /opt/hostping/current -> <version>
 #   /etc/default/hostping  (HOSTPING_OPTS, OTEL_EXPORTER_OTLP_ENDPOINT)
-# The binaries find libhostping_probe.so through an $ORIGIN rpath, so the
-# three files must stay in one directory. The .deb/.rpm install them in
-# /usr/lib/hostping/ and ship this unit with ExecStart rewritten to that
-# directory (make package).
+# The .deb/.rpm install the binaries in /usr/lib/hostping/ and ship this unit
+# with ExecStart rewritten to that directory (make package).
 #
 # Not yet run under systemd on RDMA hardware. The hardening below is limited
 # to directives that leave device nodes, sysfs, PCI config space, nvidia-smi

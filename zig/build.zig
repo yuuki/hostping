@@ -4,6 +4,13 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // What hostping_version() returns. The Makefile passes the VERSION it
+    // stamps into the Go binaries; "devel" is internal/buildinfo's name for an
+    // unstamped build.
+    const version = b.option([]const u8, "version", "Build version reported by hostping_version()") orelse "devel";
+    const build_options = b.addOptions();
+    build_options.addOption([]const u8, "version", version);
+
     // An explicit x86_64 target (cross-compiling from the aarch64 Apple
     // Silicon container, or pinning the glibc version as the release build
     // does) does not search the host's system paths, so point it at the
@@ -34,8 +41,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        // Also linkable into a position-independent executable.
+        .pic = true,
     });
     probe.addImport("hostping_h", hostping_h);
+    probe.addOptions("build_options", build_options);
     if (target.result.os.tag == .linux) {
         const verbs_c = b.addTranslateC(.{
             .root_source_file = b.path("src/verbs_c.h"),
@@ -50,9 +60,12 @@ pub fn build(b: *std.Build) void {
         probe.linkSystemLibrary("ibverbs", .{});
     }
 
+    // Static, so that hostping and hostpingctl cannot run with probe code from
+    // another build. It carries compiler-rt because the system linker that cgo
+    // uses has no Zig runtime to offer.
     const lib = b.addLibrary(.{
         .name = "hostping_probe",
-        .linkage = .dynamic,
+        .linkage = .static,
         .root_module = probe,
         .use_llvm = use_llvm,
     });
