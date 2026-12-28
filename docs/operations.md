@@ -50,7 +50,7 @@ sudo dnf install ./hostping-0.3.0-1.x86_64.rpm   # RHEL, Rocky, Alma
 The package pulls in `libibverbs` and installs:
 
 ```
-/usr/lib/hostping/{hostping,hostpingctl,libhostping_probe.so}
+/usr/lib/hostping/{hostping,hostpingctl}
 /usr/bin/hostping, /usr/bin/hostpingctl  -> /usr/lib/hostping/
 /usr/lib/systemd/system/hostping.service  # ExecStart=/usr/lib/hostping/hostping
 /etc/default/hostping                     # a config file: kept across upgrades once edited
@@ -80,14 +80,15 @@ tar xzf hostping-0.3.0-linux-amd64.tar.gz    # hostping-0.3.0/ holds the files b
 The commands below use the `bin/linux-amd64/` paths. From a tarball, take the
 same files from `hostping-<version>/` instead.
 
-`hostping` and `hostpingctl` load `libhostping_probe.so` through an `$ORIGIN`
-rpath, so the three files must stay in one directory. The unit assumes one
-directory per release and a `current` symlink:
+Releases up to 0.3.0 also contain `libhostping_probe.so`, and their binaries do
+not start without it. For such a release, also install that file into the same
+directory, with mode 0644.
+
+The unit assumes one directory per release and a `current` symlink:
 
 ```
 /opt/hostping/<version>/hostping
 /opt/hostping/<version>/hostpingctl
-/opt/hostping/<version>/libhostping_probe.so
 /opt/hostping/current -> <version>
 /etc/default/hostping                     # from contrib/systemd/hostping.default
 /etc/systemd/system/hostping.service      # from contrib/systemd/hostping.service
@@ -96,7 +97,6 @@ directory per release and a `current` symlink:
 ```bash
 install -d /opt/hostping/0.3.0
 install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl /opt/hostping/0.3.0/
-install -m 0644 bin/linux-amd64/libhostping_probe.so /opt/hostping/0.3.0/
 ln -sfn 0.3.0 /opt/hostping/current
 install -m 0600 contrib/systemd/hostping.default /etc/default/hostping
 install -m 0644 contrib/systemd/hostping.service /etc/systemd/system/
@@ -105,7 +105,7 @@ systemctl daemon-reload
 ```
 
 Call `hostpingctl` by its full path (`/opt/hostping/current/hostpingctl`) or put
-`/opt/hostping/current` on `PATH`. A copy elsewhere would not find the library.
+`/opt/hostping/current` on `PATH`.
 
 ## First live run
 
@@ -221,11 +221,8 @@ distribution restricts the device nodes to a group. What is lost:
   at start and every `mem.N` and `upi.A-B` link stays unknown (verified). The
   unit's commented `AmbientCapabilities=CAP_PERFMON` grants it. With it, the
   `mem.N` and `upi.A-B` readings were checked against a known memory and
-  cross-socket load. A file capability (`setcap cap_perfmon+ep`) works too,
-  but the binary then runs in secure-execution mode, where the dynamic loader
-  ignores the `$ORIGIN` rpath. In that case, register the directory holding
-  `libhostping_probe.so` with `ldconfig` (`/etc/ld.so.conf.d/`), and set the
-  capability again after replacing the binary.
+  cross-socket load. A file capability (`setcap cap_perfmon+ep`) works too.
+  Set it again after replacing the binary.
 - **Memlock** applies, since the user has no `CAP_IPC_LOCK`. Keep
   `LimitMEMLOCK=infinity`.
 - **Missing `/dev/nvidia*` nodes.** The CUDA driver creates missing nodes and
@@ -1162,7 +1159,6 @@ Upgrade a tarball install (for a package, see [Install](#from-the-deb-or-rpm)):
 ```bash
 install -d /opt/hostping/1.2.4
 install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl /opt/hostping/1.2.4/
-install -m 0644 bin/linux-amd64/libhostping_probe.so /opt/hostping/1.2.4/
 /opt/hostping/1.2.4/hostping --version               # the build you meant to install
 /opt/hostping/1.2.4/hostpingctl diagnose --sim       # links and runs, no hardware touched
 set -a; . /etc/default/hostping; set +a
@@ -1174,6 +1170,12 @@ systemctl restart hostping
 After the restart, the start-up line in the journal (`hostping agent
 version=... commit=...`) and the `hostping_build_info` series on `/metrics`
 name the build that is now running.
+
+Binaries newer than 0.3.0 contain the probe code and never load
+`libhostping_probe.so`, so a copy left on the host is harmless. If you
+registered its directory with `ldconfig` for a binary with a file capability,
+remove that file from `/etc/ld.so.conf.d/` and run `ldconfig` once you no longer
+need to roll back to such a release.
 
 To roll back, point `current` at the previous directory and restart. Keep the
 previous release directory until the new one has run through at least one idle

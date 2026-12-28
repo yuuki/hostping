@@ -2,8 +2,8 @@ package zigprobe
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../include
-#cgo linux LDFLAGS: -L${SRCDIR}/../../zig/zig-out/lib -lhostping_probe -Wl,-rpath,$ORIGIN -Wl,-rpath,$ORIGIN/../zig/zig-out/lib -Wl,-rpath,${SRCDIR}/../../zig/zig-out/lib -libverbs -lpthread -ldl -lm -lc
-#cgo darwin LDFLAGS: -L${SRCDIR}/../../zig/zig-out/lib -lhostping_probe -Wl,-rpath,${SRCDIR}/../../zig/zig-out/lib
+#cgo linux LDFLAGS: ${SRCDIR}/../../zig/zig-out/lib/libhostping_probe.a -libverbs -lpthread -ldl -lm -lc
+#cgo darwin LDFLAGS: ${SRCDIR}/../../zig/zig-out/lib/libhostping_probe.a
 #include "hostping.h"
 */
 import "C"
@@ -280,6 +280,8 @@ func (p Prober) ReleaseGPU() {
 	C.hostping_gpu_release()
 }
 
+// Version is the build version stamped into the linked Zig probe library
+// (-Dversion in zig/build.zig), "devel" when it was built without one.
 func Version() string { return C.GoString(C.hostping_version()) }
 
 // loopbackReqABISize is the C ABI size of hostping_loopback_req.

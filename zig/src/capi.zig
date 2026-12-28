@@ -5,6 +5,7 @@ const errclass = @import("errclass.zig");
 const abi = @import("abi.zig");
 const udtag = @import("udtag.zig");
 const gdr = @import("gdr.zig");
+const build_options = @import("build_options");
 
 // The struct definitions and their compile-time check against
 // include/hostping.h live in abi.zig.
@@ -49,7 +50,7 @@ fn setVerbsErr(dst: []u8, err: anyerror) void {
 }
 
 export fn hostping_version() [*:0]const u8 {
-    return "0.2.0";
+    return std.fmt.comptimePrint("{s}", .{build_options.version});
 }
 
 export fn hostping_sim_latency_ns(tproc_ns: u64, lathost_ns: u64, size_bytes: u64, bw_bps: u64) u64 {

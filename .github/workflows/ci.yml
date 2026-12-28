@@ -62,7 +62,7 @@ jobs:
         run: go mod tidy -diff
 
       - name: zig fmt
-        run: zig fmt --check src
+        run: zig fmt --check src tools
         working-directory: zig
 
   test:

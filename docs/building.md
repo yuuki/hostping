@@ -1,8 +1,14 @@
 # Building hostping
 
 Building needs Go 1.27 and Zig 0.17 (`mise.toml`). Live probes also need
-`libibverbs` (Linux). `make bin` copies the probe library next to the
-binaries, where they find it through `$ORIGIN` / `@loader_path`.
+`libibverbs` (Linux). The Zig probe library is a static archive that cgo links
+into both binaries.
+
+After a change in `zig/src`, build with `make` (`make bin`, `make test`, or
+`make zig` before a plain `go build` or `go test`). Go does not notice a
+changed archive by itself. `zig build`, which `make` runs, therefore also
+writes the archive's hash to `internal/zigprobe/probe_stamp.c`, a generated
+file that git ignores. The changed hash makes Go link again.
 
 The Linux container is the default development environment. It links
 `libibverbs` the same way a real RDMA host does. `--sim` still needs no NIC.
@@ -27,7 +33,7 @@ Cursor and VS Code can also use **Reopen in Container** with `.devcontainer/`.
 ## Version stamping
 
 `make bin` and `make bin-linux-amd64`, and therefore `make docker-bin*`, stamp
-both binaries with two values:
+both binaries with two values. The probe library is stamped with `VERSION` too:
 
 - `VERSION`, from `git describe --tags --always --dirty`
 - `COMMIT`, from `git rev-parse --short HEAD`
@@ -38,14 +44,32 @@ back to the module version and VCS stamping, and to `devel` / `unknown`
 without them. `hostping --version` and `hostpingctl version` print the result:
 
 ```
-hostping 1.2.3 (commit abc1234, zig probe 0.2.0, go1.27.5)
+hostping 1.2.3 (commit abc1234, zig probe 1.2.3, go1.27.5)
 ```
+
+`zig probe` is the version of the linked probe library, `devel` when
+`zig build` ran without a `-Dversion` value. The `zig` label of
+`hostping.build.info` has the same value.
+
+## Locating a crash in the probe code
+
+A Zig panic prints its message and the function names, but `???:?:?` instead
+of the file and line. The Zig 0.17 standard library cannot read the DWARF 5
+data that Go writes into the same binary. The line data is there, so look up
+the printed address with LLVM's symbolizer, in the binary that crashed:
+
+```bash
+llvm-symbolizer --obj=bin/linux-amd64/hostping 0x407e0b
+```
+
+GNU `addr2line` and `go tool addr2line` do not resolve these addresses.
 
 ## Output locations
 
 `make docker-bin` writes Linux ELF binaries for the container's architecture
-into `bin/`, and a `.so` into `zig/zig-out`. `make docker-bin-amd64` writes
-`x86_64` binaries into `bin/linux-amd64/`. Copy that directory onto the host.
+into `bin/`, and the probe archive into `zig/zig-out`. `make docker-bin-amd64`
+writes `x86_64` binaries into `bin/linux-amd64/`. Copy that directory onto the
+host.
 `libibverbs` comes from the target OS. Rebuild with a native `make bin` if you
 need Darwin binaries again.
 

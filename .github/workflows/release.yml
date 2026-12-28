@@ -78,14 +78,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libibverbs1
 
+      # The version output must name this release for the linked probe code too.
+      # shell: bash sets pipefail, so a crash after the version line fails too.
       - name: Checksum, extract, run
+        shell: bash
         working-directory: dist
         run: |
+          version="${GITHUB_REF_NAME#v}"
           sha256sum -c SHA256SUMS
           tar xzf hostping-*-linux-amd64.tar.gz
           d=$(find . -maxdepth 1 -type d -name 'hostping-*' | head -n 1)
-          "$d/hostping" --version
-          "$d/hostpingctl" version
+          "$d/hostping" --version | grep -F "zig probe ${version},"
+          "$d/hostpingctl" version | grep -F "zig probe ${version},"
           "$d/hostpingctl" diagnose --sim > /dev/null
 
       - name: Install the .deb

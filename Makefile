@@ -25,20 +25,15 @@ ZIZMOR ?= $(if $(shell command -v uvx 2>/dev/null),uvx zizmor@$(ZIZMOR_VERSION),
 # gh-actions-lock (the `gh actions-lock` extension) runs through `go run` too.
 GH_ACTIONS_LOCK ?= GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) run github.com/github/gh-actions-lock/cmd/gh-actions-lock@$(GH_ACTIONS_LOCK_VERSION)
 
-UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Darwin)
-LIBEXT := dylib
-else
-LIBEXT := so
-endif
-
-# Stamped into both binaries (internal/buildinfo). Override for release builds:
+# Stamped into both binaries (internal/buildinfo) and the Zig probe library.
+# Override for release builds:
 #   make bin VERSION=1.2.3 COMMIT=abc1234
 # docker-* targets resolve them on the host and pass them into the container,
 # where git may not see the repository (a worktree, or a different owner).
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo devel)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILDINFO_PKG := github.com/yuuki/hostping/internal/buildinfo
+ZIG_BUILDFLAGS = -Doptimize=ReleaseSafe -Dversion="$(VERSION)"
 GO_LDFLAGS := -X $(BUILDINFO_PKG).Version=$(VERSION) -X $(BUILDINFO_PKG).Commit=$(COMMIT)
 
 # Oldest glibc the linux-amd64 build links against: both the Zig probe library
@@ -136,10 +131,7 @@ docker-shell: docker-image
 		$(IMAGE) bash
 
 zig:
-	cd zig && $(ZIG) build -Doptimize=ReleaseSafe
-ifeq ($(UNAME_S),Darwin)
-	install_name_tool -id '@rpath/libhostping_probe.dylib' zig/zig-out/lib/libhostping_probe.dylib
-endif
+	cd zig && $(ZIG) build $(ZIG_BUILDFLAGS)
 
 test: zig
 	cd zig && $(ZIG) build test
@@ -176,12 +168,12 @@ lint: zig
 	$(GOLANGCI_LINT) run
 	CGO_ENABLED=1 $(GO) vet ./...
 	$(GO) mod tidy -diff
-	cd zig && $(ZIG) fmt --check src
+	cd zig && $(ZIG) fmt --check src tools
 
 # Apply the formatting make lint checks.
 fmt:
 	$(GOLANGCI_LINT) fmt
-	cd zig && $(ZIG) fmt src
+	cd zig && $(ZIG) fmt src tools
 
 # Lint (actionlint) and audit (zizmor) the GitHub Actions workflows. Without
 # GH_TOKEN (or with GH_TOKEN= on the command line) zizmor runs its offline
@@ -204,19 +196,13 @@ vuln: zig
 
 bin: zig
 	mkdir -p bin
-	cp -f zig/zig-out/lib/libhostping_probe.$(LIBEXT) bin/
 	CGO_ENABLED=1 $(GO) build -ldflags "$(GO_LDFLAGS)" -o bin/hostping ./cmd/hostping
 	CGO_ENABLED=1 $(GO) build -ldflags "$(GO_LDFLAGS)" -o bin/hostpingctl ./cmd/hostpingctl
-ifeq ($(UNAME_S),Darwin)
-	-install_name_tool -add_rpath '@loader_path' bin/hostping
-	-install_name_tool -add_rpath '@loader_path' bin/hostpingctl
-endif
 
 # Linux amd64 + libibverbs. Intended to run inside the dev container.
 bin-linux-amd64:
-	cd zig && $(ZIG) build -Doptimize=ReleaseSafe -Dtarget=$(ZIG_TARGET_AMD64)
+	cd zig && $(ZIG) build $(ZIG_BUILDFLAGS) -Dtarget=$(ZIG_TARGET_AMD64)
 	mkdir -p bin/linux-amd64
-	cp -f zig/zig-out/lib/libhostping_probe.so bin/linux-amd64/
 	CGO_ENABLED=1 GOOS=linux GOARCH=amd64 \
 		CC="$(ZIG) cc -target $(ZIG_TARGET_AMD64)" \
 		CGO_LDFLAGS="-L/usr/lib/x86_64-linux-gnu" \
@@ -226,10 +212,10 @@ bin-linux-amd64:
 		CGO_LDFLAGS="-L/usr/lib/x86_64-linux-gnu" \
 		$(GO) build $(GO_BUILDFLAGS_AMD64) -ldflags "$(GO_LDFLAGS)" -o bin/linux-amd64/hostpingctl ./cmd/hostpingctl
 
-# Fails if any linux-amd64 artifact needs a GLIBC_ symbol version newer than
+# Fails if either linux-amd64 binary needs a GLIBC_ symbol version newer than
 # GLIBC_VERSION. Needs binutils (objdump), as in the dev container.
 check-glibc:
-	@max=$$(for f in bin/linux-amd64/hostping bin/linux-amd64/hostpingctl bin/linux-amd64/libhostping_probe.so; do \
+	@max=$$(for f in bin/linux-amd64/hostping bin/linux-amd64/hostpingctl; do \
 		objdump -T "$$f" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' ; done | sed 's/^GLIBC_//' | sort -u -V | tail -n 1); \
 	if [ -z "$$max" ]; then echo "check-glibc: no GLIBC_ symbols found" >&2; exit 1; fi; \
 	if [ "$$(printf '%s\n%s\n' "$$max" "$(GLIBC_VERSION)" | sort -V | tail -n 1)" != "$(GLIBC_VERSION)" ]; then \
@@ -262,7 +248,7 @@ dist: package
 	d="$$stage/$(DIST_NAME)"; \
 	mkdir -p "$$d/docs" "$$d/contrib/systemd"; \
 	install -m 0755 bin/linux-amd64/hostping bin/linux-amd64/hostpingctl "$$d/"; \
-	install -m 0644 bin/linux-amd64/libhostping_probe.so $(DIST_DOCS) "$$d/"; \
+	install -m 0644 $(DIST_DOCS) "$$d/"; \
 	install -m 0644 docs/architecture.svg docs/architecture-detail.svg docs/operations.md docs/design.md docs/metrics.md docs/runbook.md "$$d/docs/"; \
 	install -m 0644 contrib/systemd/* "$$d/contrib/systemd/"; \
 	tar --format=gnu --sort=name --mtime=@$(SOURCE_DATE_EPOCH) \
