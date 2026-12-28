@@ -26,7 +26,9 @@ extern "C" {
 #define HOSTPING_ERR_NO_GDR 6
 /* No usable port address: no active RoCEv2 GID on a RoCE port, or an
  * InfiniBand port that is not ACTIVE or has no LID. err names which, by its
- * leading Zig error name (NoLid, PortDown, Port), which Go reads. */
+ * leading Zig error name (Gid, NoLid, PortDown, Port), which Go reads; a name
+ * it does not know is a generic probe error. A failed ibv_query_device read
+ * no port and is HOSTPING_ERR_VERBS ("Device"). */
 #define HOSTPING_ERR_PORT 7
 
 /* hostping_loopback_res.addr_mode: how a live probe addressed its port. */

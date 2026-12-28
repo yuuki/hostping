@@ -15,13 +15,16 @@ pub fn isConnectivity(err: anyerror) bool {
 
 /// verbsRC maps a probe error to the HOSTPING_ERR_* code in include/hostping.h
 /// (abi.ERR_*). Connectivity-class errors always map to ERR_TIMEOUT or
-/// ERR_CONNECT; nothing else does.
+/// ERR_CONNECT; nothing else does. ERR_PORT means the port scan found no usable
+/// port address, or a pair of ports that cannot be used together. error.Device
+/// (ibv_query_device failed) comes before that scan, so it is ERR_VERBS like
+/// any other failed setup call.
 pub fn verbsRC(err: anyerror) i32 {
     return switch (err) {
         error.NoDevice => abi.ERR_NO_DEVICE,
         error.Timeout => abi.ERR_TIMEOUT,
         error.NoGDR => abi.ERR_NO_GDR,
-        error.Gid, error.NoLid, error.PortDown, error.Port, error.Device => abi.ERR_PORT,
+        error.Gid, error.NoLid, error.PortDown, error.Port => abi.ERR_PORT,
         else => if (isConnectivity(err)) abi.ERR_CONNECT else abi.ERR_VERBS,
     };
 }
@@ -52,5 +55,8 @@ test "verbsRC keeps the documented codes" {
     try std.testing.expectEqual(@as(i32, 7), verbsRC(error.Gid));
     try std.testing.expectEqual(@as(i32, 7), verbsRC(error.NoLid));
     try std.testing.expectEqual(@as(i32, 7), verbsRC(error.PortDown));
+    try std.testing.expectEqual(@as(i32, 7), verbsRC(error.Port));
     try std.testing.expectEqual(@as(i32, 3), verbsRC(error.Pd));
+    // ibv_query_device failed before any port or GID was read.
+    try std.testing.expectEqual(@as(i32, 3), verbsRC(error.Device));
 }

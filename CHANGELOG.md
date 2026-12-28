@@ -8,6 +8,14 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Fixed
+
+- When `ibv_query_device` fails, the skip reason is now
+  `probe failed: Device`. It was `no active rocev2 gid: Device`, although no
+  GID had been read. The probe library returns `HOSTPING_ERR_VERBS` for this
+  failure instead of `HOSTPING_ERR_PORT`, and an unknown error name under
+  `HOSTPING_ERR_PORT` is now a generic probe error, not a missing GID (#82).
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
