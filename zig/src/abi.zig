@@ -67,6 +67,7 @@ pub const LoopbackRes = extern struct {
     port_num: u32,
     lid: u32,
     port_fault: u32,
+    round_fault: u32,
 };
 
 pub const MutualReq = extern struct {

@@ -110,14 +110,22 @@ fn storeLoopback(res: *LoopbackRes, out: verbs.LoopResult) void {
     res.rc = abi.OK;
 }
 
+/// failRound reports a failure of the whole collective round, which belongs to
+/// no path, in entry zero.
+fn failRound(res: *LoopbackRes, rc: i32, what: []const u8) i32 {
+    res.rc = rc;
+    res.round_fault = 1;
+    var buf: [abi.ERR_LEN]u8 = undefined;
+    setErr(&res.err, std.fmt.bufPrint(&buf, "CollectiveRound: {s}", .{what}) catch "CollectiveRound: failed");
+    return rc;
+}
+
 export fn hostping_collective(reqs: [*]const LoopbackReq, results: [*]LoopbackRes, n: u32) i32 {
     const limit = @import("collective.zig").max_streams;
     if (n == 0) return abi.ERR;
     if (n < 2 or n > limit) {
         @memset(std.mem.asBytes(&results[0]), 0);
-        results[0].rc = abi.ERR;
-        setErr(&results[0].err, "CollectiveRound: invalid stream count");
-        return abi.ERR;
+        return failRound(&results[0], abi.ERR, "invalid stream count");
     }
     @memset(std.mem.sliceAsBytes(results[0..n]), 0);
     for (reqs[0..n], results[0..n]) |*req, *res| {
@@ -134,11 +142,8 @@ export fn hostping_collective(reqs: [*]const LoopbackReq, results: [*]LoopbackRe
     var failed: usize = n;
     verbs.collectiveVerbs(reqs[0..n], out[0..n], &failed) catch |err| {
         if (failed == n) {
-            const res = &results[0];
-            res.rc = if (err == error.RoundTimeout) abi.ERR_TIMEOUT else errclass.verbsRC(err);
-            var buf: [abi.ERR_LEN]u8 = undefined;
-            setErr(&res.err, std.fmt.bufPrint(&buf, "CollectiveRound: {s}", .{@errorName(err)}) catch "CollectiveRound: failed");
-            return res.rc;
+            const rc = if (err == error.RoundTimeout) abi.ERR_TIMEOUT else errclass.verbsRC(err);
+            return failRound(&results[0], rc, @errorName(err));
         }
         const res = &results[failed];
         res.rc = errclass.verbsRC(err);

@@ -2,7 +2,6 @@ package zigprobe
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/yuuki/hostping/internal/model"
@@ -10,19 +9,43 @@ import (
 
 func TestCollectiveCountABI(t *testing.T) {
 	for _, n := range []int{0, 1, model.MaxCollectiveStreams + 1} {
-		limit, rc, first, msg := collectiveCountABI(n)
-		if limit != model.MaxCollectiveStreams || rc == 0 || (n == 0 && (first != 0 || msg != "")) || (n > 0 && (rc != first || !strings.HasPrefix(msg, "CollectiveRound: "))) {
-			t.Errorf("n=%d limit=%d rc=%d first=%d msg=%q", n, limit, rc, first, msg)
+		limit, rc, first, roundFault, msg := collectiveCountABI(n)
+		if limit != model.MaxCollectiveStreams || rc == 0 {
+			t.Errorf("n=%d limit=%d rc=%d", n, limit, rc)
+		}
+		// With n == 0 there is no entry to write to.
+		wantFirst, wantFault, wantMsg := rc, true, "CollectiveRound: invalid stream count"
+		if n == 0 {
+			wantFirst, wantFault, wantMsg = 0, false, ""
+		}
+		if first != wantFirst || roundFault != wantFault || msg != wantMsg {
+			t.Errorf("n=%d rc=%d: entry zero is rc=%d round_fault=%v err=%q", n, rc, first, roundFault, msg)
 		}
 	}
 }
 
-func TestCollectiveRoundErrorHasNoPath(t *testing.T) {
+// The flag alone decides whether a failure names a path; the text does not.
+func TestCollectiveErrorNamesThePathUnlessTheRoundFailed(t *testing.T) {
 	target := model.LoopbackTarget{RNIC: model.RNIC{ID: "rnic0"}, Endpoint: model.Endpoint{ID: "mem0"}}
-	for _, msg := range []string{"CollectiveRound: StartSkew", "CollectiveRound: InsufficientOverlap", "CollectiveRound: RoundTimeout"} {
-		err := collectiveError(target, 1, msg)
-		if !errors.Is(err, model.ErrProbe) || strings.Contains(err.Error(), "rnic0") || !strings.Contains(err.Error(), msg) {
-			t.Errorf("misattributed %v", err)
+	cases := []struct {
+		rc         int
+		roundFault bool
+		msg        string
+		want       error
+		text       string
+	}{
+		{rcVerbs, true, "CollectiveRound: StartSkew", model.ErrProbe, "probe failed: CollectiveRound: StartSkew"},
+		{rcVerbs, true, "CollectiveRound: InsufficientOverlap", model.ErrProbe, "probe failed: CollectiveRound: InsufficientOverlap"},
+		{rcTimeout, true, "CollectiveRound: RoundTimeout", model.ErrProbe, "probe failed: CollectiveRound: RoundTimeout"},
+		{rcVerbs, true, "Renamed", model.ErrProbe, "probe failed: Renamed"},
+		{rcNoDevice, false, "NoDevice", model.ErrNoDevice, "collective rnic0->mem0: no rdma device: NoDevice"},
+		{rcPort, false, "Gid", model.ErrNoGID, "collective rnic0->mem0: no active rocev2 gid: Gid"},
+		{rcVerbs, false, "CollectiveRound: x", model.ErrProbe, "collective rnic0->mem0: probe failed: CollectiveRound: x"},
+	}
+	for _, c := range cases {
+		err := collectiveError(target, c.rc, c.roundFault, c.msg)
+		if !errors.Is(err, c.want) || err.Error() != c.text {
+			t.Errorf("collectiveError(%d, %v, %q) = %v, want %s", c.rc, c.roundFault, c.msg, err, c.text)
 		}
 	}
 }

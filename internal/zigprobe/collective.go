@@ -8,7 +8,6 @@ import "C"
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/yuuki/hostping/internal/model"
 )
@@ -37,7 +36,7 @@ func (p Prober) Collective(ctx context.Context, targets []model.LoopbackTarget, 
 		for i, t := range targets {
 			res := &results[i]
 			if res.rc != 0 {
-				return nil, collectiveError(t, int(res.rc), C.GoString(&res.err[0]))
+				return nil, collectiveError(t, int(res.rc), res.round_fault != 0, C.GoString(&res.err[0]))
 			}
 		}
 		return nil, mapProbeErr(int(rc), "collective round failed")
@@ -49,9 +48,11 @@ func (p Prober) Collective(ctx context.Context, targets []model.LoopbackTarget, 
 	return rows, nil
 }
 
-func collectiveError(t model.LoopbackTarget, rc int, msg string) error {
+// collectiveError names the path t that failed the round, unless the round
+// failed as a whole (roundFault), which is no path's failure.
+func collectiveError(t model.LoopbackTarget, rc int, roundFault bool, msg string) error {
 	err := mapProbeErr(rc, msg)
-	if strings.HasPrefix(msg, "CollectiveRound: ") {
+	if roundFault {
 		return err
 	}
 	return fmt.Errorf("collective %s->%s: %w", t.RNIC.ID, t.Endpoint.ID, err)
@@ -59,11 +60,11 @@ func collectiveError(t model.LoopbackTarget, rc int, msg string) error {
 
 // Exercise the raw C count contract independently of the Go preflight.
 // Go test files cannot import C.
-func collectiveCountABI(n int) (limit, rc, first int, msg string) {
+func collectiveCountABI(n int) (limit, rc, first int, roundFault bool, msg string) {
 	var reqs [C.HOSTPING_COLLECTIVE_MAX_STREAMS + 1]C.hostping_loopback_req
 	var results [C.HOSTPING_COLLECTIVE_MAX_STREAMS + 1]C.hostping_loopback_res
 	code := C.hostping_collective(&reqs[0], &results[0], C.uint32_t(n))
-	return C.HOSTPING_COLLECTIVE_MAX_STREAMS, int(code), int(results[0].rc), C.GoString(&results[0].err[0])
+	return C.HOSTPING_COLLECTIVE_MAX_STREAMS, int(code), int(results[0].rc), results[0].round_fault != 0, C.GoString(&results[0].err[0])
 }
 
 // Collective models all paths under the same load. A contention fault
