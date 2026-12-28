@@ -80,6 +80,10 @@ tar xzf hostping-0.3.0-linux-amd64.tar.gz    # hostping-0.3.0/ holds the files b
 The commands below use the `bin/linux-amd64/` paths. From a tarball, take the
 same files from `hostping-<version>/` instead.
 
+Releases up to 0.3.0 also contain `libhostping_probe.so`, and their binaries do
+not start without it. For such a release, also install that file into the same
+directory, with mode 0644.
+
 The unit assumes one directory per release and a `current` symlink:
 
 ```
@@ -1167,11 +1171,11 @@ After the restart, the start-up line in the journal (`hostping agent
 version=... commit=...`) and the `hostping_build_info` series on `/metrics`
 name the build that is now running.
 
-Releases up to 0.3.0 also had a `libhostping_probe.so`. Later binaries contain
-the probe code and never load that file, so a copy left on the host is
-harmless. If you registered its directory with `ldconfig` for a binary with a
-file capability, remove that file from `/etc/ld.so.conf.d/` and run `ldconfig`
-once you no longer need to roll back to such a release.
+Binaries newer than 0.3.0 contain the probe code and never load
+`libhostping_probe.so`, so a copy left on the host is harmless. If you
+registered its directory with `ldconfig` for a binary with a file capability,
+remove that file from `/etc/ld.so.conf.d/` and run `ldconfig` once you no longer
+need to roll back to such a release.
 
 To roll back, point `current` at the previous directory and restart. Keep the
 previous release directory until the new one has run through at least one idle

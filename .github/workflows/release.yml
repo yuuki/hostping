@@ -79,7 +79,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends libibverbs1
 
       # The version output must name this release for the linked probe code too.
+      # shell: bash sets pipefail, so a crash after the version line fails too.
       - name: Checksum, extract, run
+        shell: bash
         working-directory: dist
         run: |
           version="${GITHUB_REF_NAME#v}"

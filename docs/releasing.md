@@ -133,11 +133,11 @@ To check by hand in the container: `objdump -T bin/linux-amd64/<file> | grep -o
 4. The [Release workflow](../.github/workflows/release.yml) runs on the tag.
    It runs `make docker-test` and `make docker-dist VERSION=1.2.3` on an arm64
    runner, which is the same cross-compile path as a local build on Apple
-   Silicon. On amd64 it runs `hostping --version`, which must name the tag's
-   version for the probe code too, and `hostpingctl diagnose --sim` three
-   times:
+   Silicon. On amd64 it runs `hostping --version` and
+   `hostpingctl diagnose --sim` three times:
 
-   - from the extracted tarball
+   - from the extracted tarball, where the version output must also name the
+     tag's version for the probe code
    - from the `.deb` installed on Ubuntu, plus `systemd-analyze verify` of the
      unit
    - from the `.rpm` installed in a Rocky Linux 8 container

@@ -6,9 +6,9 @@ into both binaries.
 
 After a change in `zig/src`, build with `make` (`make bin`, `make test`, or
 `make zig` before a plain `go build` or `go test`). Go does not notice a
-changed archive by itself. `make` therefore writes the archive's hash to
-`internal/zigprobe/probe_stamp.c`, a generated file that git ignores, and the
-changed hash makes Go link again. A direct `zig build` does not update it.
+changed archive by itself. `zig build`, which `make` runs, therefore also
+writes the archive's hash to `internal/zigprobe/probe_stamp.c`, a generated
+file that git ignores. The changed hash makes Go link again.
 
 The Linux container is the default development environment. It links
 `libibverbs` the same way a real RDMA host does. `--sim` still needs no NIC.
@@ -48,8 +48,21 @@ hostping 1.2.3 (commit abc1234, zig probe 1.2.3, go1.27.5)
 ```
 
 `zig probe` is the version of the linked probe library, `devel` when
-`zig build` ran without `-Dversion`. The `zig` label of `hostping.build.info`
-has the same value.
+`zig build` ran without a `-Dversion` value. The `zig` label of
+`hostping.build.info` has the same value.
+
+## Locating a crash in the probe code
+
+A Zig panic prints its message and the function names, but `???:?:?` instead
+of the file and line. The Zig 0.17 standard library cannot read the DWARF 5
+data that Go writes into the same binary. The line data is there, so look up
+the printed address with LLVM's symbolizer, in the binary that crashed:
+
+```bash
+llvm-symbolizer --obj=bin/linux-amd64/hostping 0x407e0b
+```
+
+GNU `addr2line` and `go tool addr2line` do not resolve these addresses.
 
 ## Output locations
 
