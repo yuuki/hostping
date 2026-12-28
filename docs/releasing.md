@@ -145,6 +145,16 @@ To check by hand in the container: `objdump -T bin/linux-amd64/<file> | grep -o
    It removes each package again afterwards. Finally it creates the GitHub
    Release with the CHANGELOG section as notes and the four files attached.
 
+### Release candidates
+
+Tag a candidate `vX.Y.Z-rc.N`, with its own `## [X.Y.Z-rc.N]` section in the
+CHANGELOG, and leave the install guide at the last release. The workflow
+publishes it as a prerelease, not as the latest release. The file names carry
+`X.Y.Z-rc.N`, while the `.deb` and `.rpm` metadata say `X.Y.Z~rc.N`, so the
+final release upgrades a candidate. For the final release, rename the newest
+candidate's section to `## [X.Y.Z]` and merge the other candidates' entries
+into it.
+
 ### Without GitHub Actions
 
 When hosted Actions are not available, build and publish from a checkout of the
@@ -156,6 +166,7 @@ make docker-test
 make docker-dist VERSION=1.2.3
 (cd dist && sha256sum -c SHA256SUMS)        # shasum -a 256 -c SHA256SUMS on macOS
 awk '/^## \[1\.2\.3\]/{f=1;next} f&&/^## /{exit} f' CHANGELOG.md > notes.md
+# For a release candidate, also pass --prerelease --latest=false.
 gh release create v1.2.3 --verify-tag --notes-file notes.md --title v1.2.3 \
   dist/hostping-1.2.3-linux-amd64.tar.gz dist/hostping_1.2.3_amd64.deb \
   dist/hostping-1.2.3-1.x86_64.rpm dist/SHA256SUMS

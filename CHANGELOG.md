@@ -8,6 +8,8 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+## [0.4.0-rc.1] - 2026-12-28
+
 ### Changed
 
 - The probe library returns a separate code for each port failure:
