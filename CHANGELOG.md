@@ -8,14 +8,24 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Changed
+
+- The probe library returns a separate code for each port failure:
+  `HOSTPING_ERR_NO_LID`, `HOSTPING_ERR_PORT_NOT_ACTIVE`,
+  `HOSTPING_ERR_PORT_UNUSABLE`, `HOSTPING_ERR_DEVICE_QUERY` and
+  `HOSTPING_ERR_NO_ROUTE`. `HOSTPING_ERR_PORT` now means only that there is no
+  active RoCEv2 GID. The binaries no longer read the kind of a probe failure
+  from the error text, which has not changed. Install the binaries and the
+  library together: a mixed pair can report a wrong reason, or count a probe
+  or a pair wrongly (#82).
+
 ### Fixed
 
 - When `ibv_query_device` fails, the skip reason is now a probe error with the
   error number the call returned, for example `probe failed: Device: errno=5`
   (#84). It was `no active rocev2 gid: Device`, although no GID had been read.
-  The probe library returns `HOSTPING_ERR_VERBS` for this failure instead of
-  `HOSTPING_ERR_PORT`, and an unknown error name under `HOSTPING_ERR_PORT` is
-  now a generic probe error, not a missing GID (#82).
+  An unknown failure from the probe library is now a generic probe error, not
+  a missing GID (#82).
 - When a port or a GID cannot be read and no usable address is found, the skip
   reason is now a probe error that names the failed call, for example
   `probe failed: QueryPort: errno=5; ibv_query_port port 1` or

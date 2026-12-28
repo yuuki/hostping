@@ -14,18 +14,21 @@ pub fn isConnectivity(err: anyerror) bool {
 }
 
 /// verbsRC maps a probe error to the HOSTPING_ERR_* code in include/hostping.h
-/// (abi.ERR_*). Connectivity-class errors always map to ERR_TIMEOUT or
-/// ERR_CONNECT; nothing else does. ERR_PORT means the port scan found no usable
-/// port address, or a pair of ports that cannot be used together. error.Device
-/// (ibv_query_device failed) comes before that scan, and error.QueryPort and
-/// error.QueryGid mean that the scan could not read a port or a GID, so they
-/// are ERR_VERBS like any other failed setup call.
+/// (abi.ERR_*), which is all a caller classifies a failure by. The
+/// connectivity-class errors map to ERR_TIMEOUT, ERR_NO_ROUTE or ERR_CONNECT;
+/// nothing else does. A setup error without a code of its own is ERR_VERBS.
 pub fn verbsRC(err: anyerror) i32 {
     return switch (err) {
         error.NoDevice => abi.ERR_NO_DEVICE,
         error.Timeout => abi.ERR_TIMEOUT,
         error.NoGDR => abi.ERR_NO_GDR,
-        error.Gid, error.NoLid, error.PortDown, error.Port => abi.ERR_PORT,
+        error.Gid => abi.ERR_PORT,
+        error.NoLid => abi.ERR_NO_LID,
+        error.PortDown => abi.ERR_PORT_NOT_ACTIVE,
+        error.Port => abi.ERR_PORT_UNUSABLE,
+        // A read failed, so no port or GID is known to be missing.
+        error.Device, error.QueryPort, error.QueryGid => abi.ERR_DEVICE_QUERY,
+        error.Connect => abi.ERR_NO_ROUTE,
         else => if (isConnectivity(err)) abi.ERR_CONNECT else abi.ERR_VERBS,
     };
 }
@@ -35,7 +38,7 @@ test "connectivity class is the handshake, completion and timeout failures" {
     for (conn) |e| {
         try std.testing.expect(isConnectivity(e));
         const rc = verbsRC(e);
-        try std.testing.expect(rc == 4 or rc == 5);
+        try std.testing.expect(rc == 4 or rc == 5 or rc == 12);
     }
 }
 
@@ -44,23 +47,30 @@ test "setup failures are not connectivity class" {
     for (setup) |e| {
         try std.testing.expect(!isConnectivity(e));
         const rc = verbsRC(e);
-        try std.testing.expect(rc != 4 and rc != 5);
+        try std.testing.expect(rc != 4 and rc != 5 and rc != 12);
     }
 }
 
 test "verbsRC keeps the documented codes" {
-    try std.testing.expectEqual(@as(i32, 2), verbsRC(error.NoDevice));
-    try std.testing.expectEqual(@as(i32, 4), verbsRC(error.Timeout));
-    try std.testing.expectEqual(@as(i32, 5), verbsRC(error.Connect));
-    try std.testing.expectEqual(@as(i32, 6), verbsRC(error.NoGDR));
-    try std.testing.expectEqual(@as(i32, 7), verbsRC(error.Gid));
-    try std.testing.expectEqual(@as(i32, 7), verbsRC(error.NoLid));
-    try std.testing.expectEqual(@as(i32, 7), verbsRC(error.PortDown));
-    try std.testing.expectEqual(@as(i32, 7), verbsRC(error.Port));
-    try std.testing.expectEqual(@as(i32, 3), verbsRC(error.Pd));
-    // ibv_query_device failed before any port or GID was read.
-    try std.testing.expectEqual(@as(i32, 3), verbsRC(error.Device));
-    // A port or a GID could not be read, so none is known to be missing.
-    try std.testing.expectEqual(@as(i32, 3), verbsRC(error.QueryPort));
-    try std.testing.expectEqual(@as(i32, 3), verbsRC(error.QueryGid));
+    const cases = [_]struct { anyerror, i32 }{
+        .{ error.NoDevice, 2 },
+        .{ error.Pd, 3 },
+        .{ error.SomethingNew, 3 },
+        .{ error.Timeout, 4 },
+        .{ error.Rtr, 5 },
+        .{ error.Rts, 5 },
+        .{ error.Wc, 5 },
+        .{ error.Post, 5 },
+        .{ error.Poll, 5 },
+        .{ error.NoGDR, 6 },
+        .{ error.Gid, 7 },
+        .{ error.NoLid, 8 },
+        .{ error.PortDown, 9 },
+        .{ error.Port, 10 },
+        .{ error.Device, 11 },
+        .{ error.QueryPort, 11 },
+        .{ error.QueryGid, 11 },
+        .{ error.Connect, 12 },
+    };
+    for (cases) |c| try std.testing.expectEqual(c[1], verbsRC(c[0]));
 }

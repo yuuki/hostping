@@ -167,8 +167,8 @@ pub fn plan(ports: []const Port, failed: ?FailedRead) Plan {
     return .{ .skip = noAddress(failed, cause) };
 }
 
-/// skipError is the probe error for a skip; errclass.verbsRC maps a failed
-/// read to HOSTPING_ERR_VERBS and every other one to HOSTPING_ERR_PORT.
+/// skipError is the probe error for a skip; errclass.verbsRC gives each cause
+/// its own HOSTPING_ERR_* code, and a failed read HOSTPING_ERR_DEVICE_QUERY.
 pub fn skipError(s: Skip) anyerror {
     return switch (s) {
         .no_rocev2_gid => error.Gid,
@@ -360,7 +360,7 @@ test "a failed read is a setup error that names the call" {
     for (cases) |c| {
         const err = skipError(noAddress(c.f, .no_rocev2_gid));
         try t.expectEqual(c.err, err);
-        try t.expectEqual(abi.ERR_VERBS, errclass.verbsRC(err));
+        try t.expectEqual(abi.ERR_DEVICE_QUERY, errclass.verbsRC(err));
         try t.expect(!errclass.isConnectivity(err));
         var d: detail.Detail = .{};
         d.set("{s}", .{"stale"});
