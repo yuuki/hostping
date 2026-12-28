@@ -6,6 +6,7 @@
 //! that path is unchanged. A port whose link layer is InfiniBand has no RoCEv2
 //! GID: it is addressed by its LID, with no GRH (`is_global = 0`).
 const std = @import("std");
+const detail = @import("detail.zig");
 
 pub const LinkLayer = enum {
     /// IBV_LINK_LAYER_UNSPECIFIED: what older providers report for an
@@ -44,8 +45,67 @@ pub const Mode = enum(i32) {
     ib_lid_grh = 3,
 };
 
+/// A read of the port scan that failed: which call, on which port (and GID
+/// index), and the error number it gave (0 when it gave none).
+pub const FailedRead = struct {
+    call: Call,
+    port: u8,
+    index: u8 = 0,
+    errno: i32,
+
+    pub const Call = enum { ibv_query_port, ibv_query_gid, ibv_query_gid_ex };
+
+    /// store writes the reason, "errno=5; ibv_query_gid port 1 index 3".
+    pub fn store(self: FailedRead, d: *detail.Detail) void {
+        d.clear();
+        if (self.errno != 0) d.setErrno(self.errno);
+        switch (self.call) {
+            .ibv_query_port => d.append("{t} port {d}", .{ self.call, self.port }),
+            .ibv_query_gid, .ibv_query_gid_ex => d.append("{t} port {d} index {d}", .{ self.call, self.port, self.index }),
+        }
+    }
+};
+
+/// The Linux errno values emptyGid looks at; verbs_linux.zig checks them
+/// against <errno.h> at compile time.
+pub const e_again: i32 = 11;
+pub const e_inval: i32 = 22;
+pub const e_nodata: i32 = 61;
+
+/// emptyGid reports whether a failed read of a GID table entry, or of its
+/// type, means that the entry is empty, which is a normal reading. The number
+/// for an empty entry depends on the kernel:
+///   - 5.10 and later: ENODATA from the uverbs ioctl, EINVAL from sysfs.
+///   - 4.17 to 5.9: sysfs only; a zero GID, and EINVAL from gid_attrs/types.
+///   - 4.4 to 4.16: EAGAIN from sysfs, for the GID too.
+/// libibverbs turns ENODATA and a zero GID into a successful ibv_query_gid,
+/// but passes the others on. EINVAL and EAGAIN can have another cause; they
+/// are read as empty, so that a healthy RoCE port never reports a failed read.
+pub fn emptyGid(errno: i32) bool {
+    return switch (errno) {
+        e_again, e_inval, e_nodata => true,
+        else => false,
+    };
+}
+
+/// What a read of a GID entry's type says. `other` includes an entry that is
+/// empty by now.
+pub const GidType = enum { rocev2, other, unread };
+
+/// sysfsGidType reads the content of gid_attrs/types/<index>, or the error
+/// number of the failed read.
+pub fn sysfsGidType(read: union(enum) { text: []const u8, errno: i32 }) GidType {
+    switch (read) {
+        .text => |s| {
+            if (s.len == 0) return .unread;
+            return if (std.ascii.findIgnoreCase(s, "roce v2") != null) .rocev2 else .other;
+        },
+        .errno => |n| return if (emptyGid(n)) .other else .unread,
+    }
+}
+
 /// Why a port cannot be probed at all.
-pub const Skip = enum {
+pub const Skip = union(enum) {
     /// No active port with a RoCEv2 GID and no InfiniBand port: the RoCE
     /// failure the probe always had (error.Gid).
     no_rocev2_gid,
@@ -54,6 +114,9 @@ pub const Skip = enum {
     /// An InfiniBand port is ACTIVE but has LID 0: no subnet manager has
     /// configured it (error.NoLid).
     ib_no_lid,
+    /// No usable address was found, but this read failed and could have
+    /// hidden one (error.QueryPort, error.QueryGid).
+    unread: FailedRead,
 };
 
 pub const Plan = union(enum) {
@@ -70,12 +133,20 @@ fn unicastLid(lid: u16) bool {
     return lid != 0 and lid < 0xc000;
 }
 
+/// noAddress is why a device has no usable address: `cause`, unless a read
+/// failed. Then the ports that were read are no proof of `cause`.
+pub fn noAddress(failed: ?FailedRead, cause: Skip) Skip {
+    return if (failed) |f| .{ .unread = f } else cause;
+}
+
 /// plan picks how to address a device from its ports, in port order. RoCE
 /// wins whenever any active non-InfiniBand port has a RoCEv2 GID, so a RoCE
 /// device is probed exactly as before. Otherwise the first ACTIVE InfiniBand
 /// port with a unicast LID is used. When none is usable the skip names the
-/// InfiniBand cause if there is an InfiniBand port at all.
-pub fn plan(ports: []const Port) Plan {
+/// InfiniBand cause if there is an InfiniBand port at all. `ports` are the
+/// ports that could be read and `failed` is the first read that failed; it
+/// matters only when no port is usable (noAddress).
+pub fn plan(ports: []const Port, failed: ?FailedRead) Plan {
     for (ports) |p| {
         if (p.active and !p.link_layer.isInfiniBand() and p.rocev2_gids > 0) return .rocev2;
     }
@@ -84,23 +155,29 @@ pub fn plan(ports: []const Port) Plan {
             return .{ .ib = .{ .port = p.num, .lid = p.lid } };
         }
     }
-    var ib_any = false;
+    var cause: Skip = .no_rocev2_gid;
     for (ports) |p| {
         if (!p.link_layer.isInfiniBand()) continue;
-        if (p.active) return .{ .skip = .ib_no_lid };
-        ib_any = true;
+        if (p.active) {
+            cause = .ib_no_lid;
+            break;
+        }
+        cause = .ib_port_not_active;
     }
-    if (ib_any) return .{ .skip = .ib_port_not_active };
-    return .{ .skip = .no_rocev2_gid };
+    return .{ .skip = noAddress(failed, cause) };
 }
 
-/// skipError is the probe error for a skip; errclass.verbsRC maps every one
-/// of them to HOSTPING_ERR_PORT.
+/// skipError is the probe error for a skip; errclass.verbsRC maps a failed
+/// read to HOSTPING_ERR_VERBS and every other one to HOSTPING_ERR_PORT.
 pub fn skipError(s: Skip) anyerror {
     return switch (s) {
         .no_rocev2_gid => error.Gid,
         .ib_port_not_active => error.PortDown,
         .ib_no_lid => error.NoLid,
+        .unread => |f| switch (f.call) {
+            .ibv_query_port => error.QueryPort,
+            .ibv_query_gid, .ibv_query_gid_ex => error.QueryGid,
+        },
     };
 }
 
@@ -212,26 +289,26 @@ fn mkPort(num: u8, ll: LinkLayer, active: bool, lid: u16, gids: u16) Port {
 }
 
 test "a RoCE port with a RoCEv2 GID keeps GID addressing" {
-    try t.expectEqual(Plan.rocev2, plan(&.{mkPort(1, .ethernet, true, 0, 2)}));
+    try t.expectEqual(Plan.rocev2, plan(&.{mkPort(1, .ethernet, true, 0, 2)}, null));
 }
 
 test "a RoCE port without a RoCEv2 GID is the old no-GID skip" {
-    try t.expectEqual(Plan{ .skip = .no_rocev2_gid }, plan(&.{mkPort(1, .ethernet, true, 0, 0)}));
-    try t.expectEqual(Plan{ .skip = .no_rocev2_gid }, plan(&.{mkPort(1, .ethernet, false, 0, 2)}));
-    try t.expectEqual(Plan{ .skip = .no_rocev2_gid }, plan(&.{}));
+    try t.expectEqual(Plan{ .skip = .no_rocev2_gid }, plan(&.{mkPort(1, .ethernet, true, 0, 0)}, null));
+    try t.expectEqual(Plan{ .skip = .no_rocev2_gid }, plan(&.{mkPort(1, .ethernet, false, 0, 2)}, null));
+    try t.expectEqual(Plan{ .skip = .no_rocev2_gid }, plan(&.{}, null));
 }
 
 test "an active InfiniBand port with a LID is addressed by LID" {
-    try t.expectEqual(Plan{ .ib = .{ .port = 1, .lid = 7 } }, plan(&.{mkPort(1, .infiniband, true, 7, 0)}));
+    try t.expectEqual(Plan{ .ib = .{ .port = 1, .lid = 7 } }, plan(&.{mkPort(1, .infiniband, true, 7, 0)}, null));
     // Older providers report the link layer of an IB port as unspecified.
-    try t.expectEqual(Plan{ .ib = .{ .port = 1, .lid = 7 } }, plan(&.{mkPort(1, .unspecified, true, 7, 0)}));
+    try t.expectEqual(Plan{ .ib = .{ .port = 1, .lid = 7 } }, plan(&.{mkPort(1, .unspecified, true, 7, 0)}, null));
 }
 
 test "InfiniBand skips name their cause" {
-    try t.expectEqual(Plan{ .skip = .ib_no_lid }, plan(&.{mkPort(1, .infiniband, true, 0, 0)}));
-    try t.expectEqual(Plan{ .skip = .ib_port_not_active }, plan(&.{mkPort(1, .infiniband, false, 7, 0)}));
+    try t.expectEqual(Plan{ .skip = .ib_no_lid }, plan(&.{mkPort(1, .infiniband, true, 0, 0)}, null));
+    try t.expectEqual(Plan{ .skip = .ib_port_not_active }, plan(&.{mkPort(1, .infiniband, false, 7, 0)}, null));
     // A multicast LID is no port address.
-    try t.expectEqual(Plan{ .skip = .ib_no_lid }, plan(&.{mkPort(1, .infiniband, true, 0xc001, 0)}));
+    try t.expectEqual(Plan{ .skip = .ib_no_lid }, plan(&.{mkPort(1, .infiniband, true, 0xc001, 0)}, null));
     try t.expectEqual(error.NoLid, skipError(.ib_no_lid));
     try t.expectEqual(error.PortDown, skipError(.ib_port_not_active));
     try t.expectEqual(error.Gid, skipError(.no_rocev2_gid));
@@ -239,12 +316,76 @@ test "InfiniBand skips name their cause" {
 
 test "the first usable InfiniBand port wins" {
     const ports = [_]Port{ mkPort(1, .infiniband, false, 3, 0), mkPort(2, .infiniband, true, 9, 0) };
-    try t.expectEqual(Plan{ .ib = .{ .port = 2, .lid = 9 } }, plan(&ports));
+    try t.expectEqual(Plan{ .ib = .{ .port = 2, .lid = 9 } }, plan(&ports, null));
 }
 
 test "RoCE wins over InfiniBand on a mixed device" {
     const ports = [_]Port{ mkPort(1, .infiniband, true, 3, 0), mkPort(2, .ethernet, true, 0, 1) };
-    try t.expectEqual(Plan.rocev2, plan(&ports));
+    try t.expectEqual(Plan.rocev2, plan(&ports, null));
+}
+
+const port_failed: FailedRead = .{ .call = .ibv_query_port, .port = 2, .errno = 5 };
+const gid_failed: FailedRead = .{ .call = .ibv_query_gid, .port = 1, .index = 3, .errno = 5 };
+
+test "a failed read is the skip when no port is usable" {
+    // No port could be read at all.
+    try t.expectEqual(Plan{ .skip = .{ .unread = port_failed } }, plan(&.{}, port_failed));
+    // An active RoCE port whose GIDs could not all be read.
+    try t.expectEqual(Plan{ .skip = .{ .unread = gid_failed } }, plan(&.{mkPort(1, .ethernet, true, 0, 0)}, gid_failed));
+    // The other port may have been the usable one.
+    try t.expectEqual(Plan{ .skip = .{ .unread = port_failed } }, plan(&.{mkPort(1, .ethernet, false, 0, 0)}, port_failed));
+    try t.expectEqual(Plan{ .skip = .{ .unread = port_failed } }, plan(&.{mkPort(1, .infiniband, false, 7, 0)}, port_failed));
+    try t.expectEqual(Plan{ .skip = .{ .unread = port_failed } }, plan(&.{mkPort(1, .infiniband, true, 0, 0)}, port_failed));
+}
+
+test "a usable port is probed although another read failed" {
+    try t.expectEqual(Plan.rocev2, plan(&.{mkPort(1, .ethernet, true, 0, 1)}, port_failed));
+    try t.expectEqual(Plan.rocev2, plan(&.{mkPort(1, .ethernet, true, 0, 1)}, gid_failed));
+    try t.expectEqual(Plan{ .ib = .{ .port = 1, .lid = 7 } }, plan(&.{mkPort(1, .infiniband, true, 7, 0)}, port_failed));
+}
+
+test "a failed read is a setup error that names the call" {
+    const errclass = @import("errclass.zig");
+    const abi = @import("abi.zig");
+    var type_failed = gid_failed;
+    type_failed.call = .ibv_query_gid_ex;
+    var no_errno = port_failed;
+    no_errno.errno = 0;
+    const cases = [_]struct { f: FailedRead, err: anyerror, text: []const u8 }{
+        .{ .f = port_failed, .err = error.QueryPort, .text = "errno=5; ibv_query_port port 2" },
+        .{ .f = no_errno, .err = error.QueryPort, .text = "ibv_query_port port 2" },
+        .{ .f = gid_failed, .err = error.QueryGid, .text = "errno=5; ibv_query_gid port 1 index 3" },
+        .{ .f = type_failed, .err = error.QueryGid, .text = "errno=5; ibv_query_gid_ex port 1 index 3" },
+    };
+    for (cases) |c| {
+        const err = skipError(noAddress(c.f, .no_rocev2_gid));
+        try t.expectEqual(c.err, err);
+        try t.expectEqual(abi.ERR_VERBS, errclass.verbsRC(err));
+        try t.expect(!errclass.isConnectivity(err));
+        var d: detail.Detail = .{};
+        d.set("{s}", .{"stale"});
+        c.f.store(&d);
+        try t.expectEqualStrings(c.text, d.get());
+    }
+    try t.expectEqual(error.Gid, skipError(noAddress(null, .no_rocev2_gid)));
+}
+
+test "an empty GID entry is not a failed read" {
+    for ([_]i32{ e_again, e_inval, e_nodata }) |n| {
+        try t.expect(emptyGid(n));
+        try t.expectEqual(GidType.other, sysfsGidType(.{ .errno = n }));
+    }
+    // No number, EPERM, ENOENT, EIO, EACCES, ENODEV.
+    for ([_]i32{ 0, 1, 2, 5, 13, 19 }) |n| {
+        try t.expect(!emptyGid(n));
+        try t.expectEqual(GidType.unread, sysfsGidType(.{ .errno = n }));
+    }
+}
+
+test "the sysfs GID type is read from its text" {
+    try t.expectEqual(GidType.rocev2, sysfsGidType(.{ .text = "RoCE v2\n" }));
+    try t.expectEqual(GidType.other, sysfsGidType(.{ .text = "IB/RoCE v1\n" }));
+    try t.expectEqual(GidType.unread, sysfsGidType(.{ .text = "" }));
 }
 
 test "a remote completion error retries with the other mode, a local one does not" {

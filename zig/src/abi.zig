@@ -196,6 +196,9 @@ comptime {
     // verbsRC maps each error class to the code the header documents for it.
     verifyConst("verbsRC(NoDevice)", errclass.verbsRC(error.NoDevice), c.HOSTPING_ERR_NO_DEVICE);
     verifyConst("verbsRC(Pd)", errclass.verbsRC(error.Pd), c.HOSTPING_ERR_VERBS);
+    verifyConst("verbsRC(Device)", errclass.verbsRC(error.Device), c.HOSTPING_ERR_VERBS);
+    verifyConst("verbsRC(QueryPort)", errclass.verbsRC(error.QueryPort), c.HOSTPING_ERR_VERBS);
+    verifyConst("verbsRC(QueryGid)", errclass.verbsRC(error.QueryGid), c.HOSTPING_ERR_VERBS);
     verifyConst("verbsRC(Timeout)", errclass.verbsRC(error.Timeout), c.HOSTPING_ERR_TIMEOUT);
     verifyConst("verbsRC(Connect)", errclass.verbsRC(error.Connect), c.HOSTPING_ERR_CONNECT);
     verifyConst("verbsRC(NoGDR)", errclass.verbsRC(error.NoGDR), c.HOSTPING_ERR_NO_GDR);
