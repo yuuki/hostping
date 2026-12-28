@@ -21,8 +21,9 @@ func TestLoopbackReqABISize(t *testing.T) {
 
 func TestLoopbackResABISize(t *testing.T) {
 	// rc + err[256] + 4×u64 + completions + pad + 3×u64 verb times +
-	// mem_warmup_ns + addr_mode + port_num + lid + port_fault
-	const want = 4 + 256 + 4 /* pad */ + 8 + 8 + 8 + 8 + 4 + 4 /* pad */ + 8 + 8 + 8 + 8 + 4 + 4 + 4 + 4
+	// mem_warmup_ns + addr_mode + port_num + lid + port_fault +
+	// round_fault + pad
+	const want = 4 + 256 + 4 /* pad */ + 8 + 8 + 8 + 8 + 4 + 4 /* pad */ + 8 + 8 + 8 + 8 + 4 + 4 + 4 + 4 + 4 + 4 /* pad */
 	got := loopbackResABISize()
 	if got != want {
 		t.Fatalf("hostping_loopback_res size %d want %d (Zig extern and C header must match)", got, want)

@@ -14,8 +14,10 @@ becomes the notes of its GitHub Release (see
   `HOSTPING_ERR_NO_LID`, `HOSTPING_ERR_PORT_NOT_ACTIVE`,
   `HOSTPING_ERR_PORT_UNUSABLE`, `HOSTPING_ERR_DEVICE_QUERY` and
   `HOSTPING_ERR_NO_ROUTE`. `HOSTPING_ERR_PORT` now means only that there is no
-  active RoCEv2 GID. The binaries no longer read the kind of a probe failure
-  from the error text, which has not changed (#82).
+  active RoCEv2 GID. `hostping_loopback_res` has a new field, `round_fault`,
+  for a `hostping_collective` failure that belongs to no path. The binaries no
+  longer read the kind of a probe failure from the error text, which has not
+  changed (#82).
 - The Zig probe library is linked into `hostping` and `hostpingctl`, so they
   cannot run with probe code from another build. The tarball and packages no
   longer contain `libhostping_probe.so`, and both binaries now link

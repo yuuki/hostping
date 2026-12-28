@@ -20,8 +20,7 @@ extern "C" {
  * make hostping_mutual report a measured "not connected" result; every other
  * code is a local setup failure that says nothing about the path.
  * The code alone classifies a failure. err is text for people to read; it
- * starts with the Zig error name, which may change. The one exception is the
- * "CollectiveRound: " prefix of hostping_collective. */
+ * starts with the Zig error name, which may change. */
 #define HOSTPING_ERR_TIMEOUT 4
 #define HOSTPING_ERR_CONNECT 5
 #define HOSTPING_ERR_NO_GDR 6
@@ -96,6 +95,9 @@ typedef struct hostping_loopback_res {
      * exceeded, a remote error, a response timeout) in every addressing mode
      * it tried. Other probes of the same port would fail the same way. */
     uint32_t port_fault;
+    /* Nonzero when hostping_collective failed as a round and not on this
+     * entry's path; rc and err are then the round's. */
+    uint32_t round_fault;
 } hostping_loopback_res;
 
 typedef struct hostping_mutual_req {
@@ -162,8 +164,8 @@ int hostping_loopback(const hostping_loopback_req *req, hostping_loopback_res *r
 /* One synchronized live loopback round. reqs and results each have n
  * entries, in matching order. Each request needs explicit sizes, iteration
  * count and timeout. Setup and teardown are serialized on the calling thread.
- * On any error discard the round. The failing entry carries rc and err
- * (entry zero with prefix "CollectiveRound: " for a round-wide failure).
+ * On any error discard the round. The failing entry carries rc and err; for a
+ * round-wide failure that is entry zero, with round_fault set.
  * Valid n is 2..HOSTPING_COLLECTIVE_MAX_STREAMS. For invalid n only
  * results[0] is written when n > 0. With n == 0 no entry is written. */
 #define HOSTPING_COLLECTIVE_MAX_STREAMS 64
