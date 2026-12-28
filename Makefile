@@ -50,6 +50,8 @@ GO_BUILDFLAGS_AMD64 := -trimpath
 DIST_VERSION = $(patsubst v%,%,$(VERSION))
 DIST_NAME = hostping-$(DIST_VERSION)
 DIST_TARBALL = $(DIST_NAME)-linux-amd64.tar.gz
+DEB_FILE = hostping_$(DIST_VERSION)_$(NFPM_ARCH).deb
+RPM_FILE = hostping-$(DIST_VERSION)-1.x86_64.rpm
 # File mtimes inside the tarball: the commit time, so a rebuild of the same
 # commit gives the same archive. Resolved on the host like VERSION.
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
@@ -232,9 +234,12 @@ package: bin-linux-amd64 check-glibc
 	@grep -q '^ExecStart=/usr/lib/hostping/hostping ' $(PACKAGE_UNIT) || \
 		{ echo "package: ExecStart in contrib/systemd/hostping.service was not rewritten" >&2; exit 1; }
 	mkdir -p dist
-	for p in deb rpm; do \
+	@# Named here, not by nfpm: it spells a prerelease 1.2.3~rc.1 in a file
+	@# name, and GitHub rewrites "~" in asset names, which breaks SHA256SUMS.
+	@# The package metadata keeps "~", so a prerelease sorts before the release.
+	for t in deb:$(DEB_FILE) rpm:$(RPM_FILE); do \
 		NFPM_VERSION="$(DIST_VERSION)" NFPM_ARCH=$(NFPM_ARCH) SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-			$(NFPM) package --config packaging/nfpm/hostping.yaml --packager $$p --target dist/ || exit 1; \
+			$(NFPM) package --config packaging/nfpm/hostping.yaml --packager $${t%%:*} --target "dist/$${t#*:}" || exit 1; \
 	done
 
 # dist/hostping-<version>-linux-amd64.tar.gz, the .deb and .rpm (make package)
@@ -256,8 +261,7 @@ dist: package
 		-C "$$stage" -cf "$$stage/dist.tar" $(DIST_NAME); \
 	mkdir -p dist; \
 	gzip -n -9 -c "$$stage/dist.tar" > dist/$(DIST_TARBALL)
-	cd dist && sha256sum $(DIST_TARBALL) hostping_$(DIST_VERSION)_$(NFPM_ARCH).deb \
-		hostping-$(DIST_VERSION)-1.x86_64.rpm > SHA256SUMS
+	cd dist && sha256sum $(DIST_TARBALL) $(DEB_FILE) $(RPM_FILE) > SHA256SUMS
 	@cat dist/SHA256SUMS
 
 # Alias: make release VERSION=1.2.3
