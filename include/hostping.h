@@ -28,7 +28,9 @@ extern "C" {
  * InfiniBand port that is not ACTIVE or has no LID. err names which, by its
  * leading Zig error name (Gid, NoLid, PortDown, Port), which Go reads; a name
  * it does not know is a generic probe error. A failed ibv_query_device read
- * no port and is HOSTPING_ERR_VERBS ("Device"). */
+ * no port and is HOSTPING_ERR_VERBS ("Device"). So is a port or a GID that
+ * could not be read when no usable address was found ("QueryPort",
+ * "QueryGid"). */
 #define HOSTPING_ERR_PORT 7
 
 /* hostping_loopback_res.addr_mode: how a live probe addressed its port. */

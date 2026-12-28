@@ -37,14 +37,35 @@ func TestPortErrNamesTheSkipReason(t *testing.T) {
 	}
 }
 
+// A port or a GID that could not be read is a probe error that names the
+// failed call, never a missing GID or an InfiniBand port reason.
+func TestFailedPortScanReadIsAProbeError(t *testing.T) {
+	for _, msg := range []string{
+		"QueryPort: errno=5; ibv_query_port port 1",
+		"QueryGid: errno=5; ibv_query_gid port 1 index 3",
+	} {
+		err := mapProbeErr(3, msg)
+		if want := "probe failed: " + msg; !errors.Is(err, model.ErrProbe) || err.Error() != want {
+			t.Errorf("mapProbeErr(3, %q) = %v, want %s", msg, err, want)
+		}
+		for _, other := range []error{model.ErrNoGID, model.ErrNoLID, model.ErrPortNotActive} {
+			if errors.Is(err, other) {
+				t.Errorf("mapProbeErr(3, %q) = %v, must not be %v", msg, err, other)
+			}
+		}
+	}
+}
+
 // A failed ibv_query_device is a generic probe error, whichever code the
 // probe library sends it with: HOSTPING_ERR_VERBS (3), or HOSTPING_ERR_PORT
 // (7) from a library before the fix.
 func TestDeviceQueryFailureIsAProbeError(t *testing.T) {
 	for _, rc := range []int{3, 7} {
-		err := mapProbeErr(rc, "Device")
-		if !errors.Is(err, model.ErrProbe) || errors.Is(err, model.ErrNoGID) || err.Error() != "probe failed: Device" {
-			t.Errorf("mapProbeErr(%d, Device) = %v, want probe failed: Device", rc, err)
+		for _, msg := range []string{"Device", "Device: errno=5"} {
+			err := mapProbeErr(rc, msg)
+			if want := "probe failed: " + msg; !errors.Is(err, model.ErrProbe) || errors.Is(err, model.ErrNoGID) || err.Error() != want {
+				t.Errorf("mapProbeErr(%d, %q) = %v, want %s", rc, msg, err, want)
+			}
 		}
 	}
 }

@@ -110,7 +110,7 @@ func TestOpenUDMissingDevice(t *testing.T) {
 // A probe to or from an endpoint that is not open measures nothing, so the
 // loop leaves it out instead of counting a timeout.
 func TestUDSendUnopenedIsUnavailable(t *testing.T) {
-	for _, openErr := range []error{model.ErrNoDevice, mapProbeErr(3, "Device"), portErr("Gid")} {
+	for _, openErr := range []error{model.ErrNoDevice, mapProbeErr(3, "Device"), mapProbeErr(3, "QueryPort: errno=5; ibv_query_port port 1"), portErr("Gid")} {
 		tr := closedUDTransport([]model.RNIC{{ID: "rnic0", Device: "dev0"}, {ID: "rnic1", Device: "dev1"}}, openErr)
 		if _, err := tr.Send(0, 1, 1); !errors.Is(err, mutual.ErrUnavailable) {
 			t.Errorf("open error %v: want ErrUnavailable, got %v", openErr, err)
