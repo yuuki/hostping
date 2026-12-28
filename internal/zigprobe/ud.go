@@ -118,19 +118,25 @@ func (t *UDTransport) Send(src, dst int, seq uint32) (uint64, error) {
 	if rc == 0 {
 		return uint64(sent), nil
 	}
-	msg := C.GoString(&errBuf[0])
-	if rc == C.HOSTPING_ERR_CONNECT && zigErrIs(msg, zigErrConnect) {
+	return 0, udSendErr(int(rc), C.GoString(&errBuf[0]))
+}
+
+// udSendErr maps a failed hostping_ud_send to the error Send returns, which
+// tells the loop how to count the probe. It takes plain Go types so a test can
+// call it: Go does not allow cgo in *_test.go.
+func udSendErr(rc int, msg string) error {
+	if rc == int(C.HOSTPING_ERR_CONNECT) && zigErrIs(msg, zigErrConnect) {
 		// No address handle: no route to the peer's GID.
-		return 0, fmt.Errorf("%w: %s", mutual.ErrNoRoute, msg)
+		return fmt.Errorf("%w: %s", mutual.ErrNoRoute, msg)
 	}
-	if rc == C.HOSTPING_ERR_PORT {
+	if rc == int(C.HOSTPING_ERR_PORT) {
 		// The two endpoints cannot address each other at all (a RoCE and an
 		// InfiniBand port): no probe was possible, so none is counted lost.
-		return 0, fmt.Errorf("%w: %v", mutual.ErrUnavailable, portErr(msg))
+		return fmt.Errorf("%w: %v", mutual.ErrUnavailable, portErr(msg))
 	}
 	// Anything else (a full or failed send queue) is a probe that did not go
 	// out: it counts as lost.
-	return 0, mapProbeErr(int(rc), msg)
+	return mapProbeErr(rc, msg)
 }
 
 func (t *UDTransport) Wait(spin, block time.Duration) ([]mutual.Reply, error) {
