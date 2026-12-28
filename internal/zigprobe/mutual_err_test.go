@@ -3,6 +3,7 @@ package zigprobe
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/yuuki/hostping/internal/model"
@@ -45,6 +46,24 @@ func TestMutualConnectFailureIsAMeasurement(t *testing.T) {
 	}
 	if m.LossRatio != 1 {
 		t.Fatalf("want LossRatio=1, got %+v", m)
+	}
+}
+
+// No route to the peer (HOSTPING_ERR_NO_ROUTE) is a measured "not connected"
+// pair from the live probe, not a setup error. A device paired with itself
+// fails that way before any device is opened, so this needs no RNIC.
+func TestMutualNoRouteIsAMeasurement(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the live mutual probe is Linux only")
+	}
+	for _, transport := range []model.MutualTransport{model.MutualTransportRC, model.MutualTransportUD} {
+		p := Prober{Iters: 1, TimeoutMS: 200, MutualTransport: transport}
+		m, err := p.Mutual(context.Background(),
+			model.RNIC{ID: "rnic0", Device: "hostping_absent0"},
+			model.RNIC{ID: "rnic1", Device: "hostping_absent0"})
+		if err != nil || m.Connected || m.LossRatio != 1 || !m.Reliable {
+			t.Errorf("%s: want a not-connected measurement, got m=%+v err=%v", transport, m, err)
+		}
 	}
 }
 
@@ -110,7 +129,7 @@ func TestOpenUDMissingDevice(t *testing.T) {
 // A probe to or from an endpoint that is not open measures nothing, so the
 // loop leaves it out instead of counting a timeout.
 func TestUDSendUnopenedIsUnavailable(t *testing.T) {
-	for _, openErr := range []error{model.ErrNoDevice, mapProbeErr(3, "Device"), mapProbeErr(3, "QueryPort: errno=5; ibv_query_port port 1"), portErr("Gid")} {
+	for _, openErr := range []error{model.ErrNoDevice, mapProbeErr(rcDeviceQuery, "Device"), mapProbeErr(rcDeviceQuery, "QueryPort: errno=5; ibv_query_port port 1"), mapProbeErr(rcPort, "Gid")} {
 		tr := closedUDTransport([]model.RNIC{{ID: "rnic0", Device: "dev0"}, {ID: "rnic1", Device: "dev1"}}, openErr)
 		if _, err := tr.Send(0, 1, 1); !errors.Is(err, mutual.ErrUnavailable) {
 			t.Errorf("open error %v: want ErrUnavailable, got %v", openErr, err)

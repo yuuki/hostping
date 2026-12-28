@@ -12,7 +12,7 @@
 - Metric names, units, labels and status codes: `internal/telemetry`, `docs/metrics.md`.
 - Report JSON (fields, cause codes, evidence strings): `internal/model`; CLI flags of both binaries: `internal/config/config.go`.
 - Baseline file format (`internal/baseline/parse.go`); `--state-dir` file (`internal/state`); alerting rules (`contrib/prometheus/hostping-rules.yml`).
-- C ABI (structs, error codes, error-name prefixes): `include/hostping.h` ↔ `zig/src/abi.zig`, `zig/src/capi.zig` ↔ `internal/zigprobe`.
+- C ABI (structs, error codes, the `CollectiveRound: ` error prefix): `include/hostping.h` ↔ `zig/src/abi.zig`, `zig/src/capi.zig` ↔ `internal/zigprobe`.
 - UD mutual-probe tag (immediate data): `zig/src/udtag.zig` ↔ `seqMask` in `internal/mutual`.
 - Packaging layout and systemd unit: `packaging/nfpm/`, `contrib/systemd/`.
 

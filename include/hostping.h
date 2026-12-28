@@ -14,24 +14,29 @@ extern "C" {
 #define HOSTPING_ERR 1
 #define HOSTPING_ERR_NO_DEVICE 2
 #define HOSTPING_ERR_VERBS 3
-/* HOSTPING_ERR_TIMEOUT and HOSTPING_ERR_CONNECT are the connectivity classes:
- * the path itself failed (QP handshake, completion error or timeout). Only
- * these make hostping_mutual report a measured "not connected" result; every
- * other code is a local setup failure that says nothing about the path.
- * err starts with the Zig error name ("Connect: ..."); the Go side
- * (internal/zigprobe) sub-classifies HOSTPING_ERR_CONNECT and
- * HOSTPING_ERR_PORT by that leading name, so the names are part of the ABI. */
+/* The connectivity classes: the path itself failed. HOSTPING_ERR_TIMEOUT is a
+ * timeout, HOSTPING_ERR_CONNECT a failed QP handshake, post or completion, and
+ * HOSTPING_ERR_NO_ROUTE (below) a peer that cannot be addressed. Only these
+ * make hostping_mutual report a measured "not connected" result; every other
+ * code is a local setup failure that says nothing about the path.
+ * The code alone classifies a failure. err is text for people to read; it
+ * starts with the Zig error name, which may change. The one exception is the
+ * "CollectiveRound: " prefix of hostping_collective. */
 #define HOSTPING_ERR_TIMEOUT 4
 #define HOSTPING_ERR_CONNECT 5
 #define HOSTPING_ERR_NO_GDR 6
-/* No usable port address: no active RoCEv2 GID on a RoCE port, or an
- * InfiniBand port that is not ACTIVE or has no LID. err names which, by its
- * leading Zig error name (Gid, NoLid, PortDown, Port), which Go reads; a name
- * it does not know is a generic probe error. A failed ibv_query_device read
- * no port and is HOSTPING_ERR_VERBS ("Device"). So is a port or a GID that
- * could not be read when no usable address was found ("QueryPort",
- * "QueryGid"). */
+/* No usable port address. HOSTPING_ERR_PORT is only the RoCE case: no active
+ * RoCEv2 GID. */
 #define HOSTPING_ERR_PORT 7
+#define HOSTPING_ERR_NO_LID 8          /* ACTIVE InfiniBand port without a LID */
+#define HOSTPING_ERR_PORT_NOT_ACTIVE 9 /* InfiniBand port not ACTIVE */
+/* The ports found cannot be used together: a RoCE and an InfiniBand one. */
+#define HOSTPING_ERR_PORT_UNUSABLE 10
+/* The device, a port or a GID could not be read, so nothing is known about the
+ * port address. */
+#define HOSTPING_ERR_DEVICE_QUERY 11
+/* No route to the peer: no address handle for it. A connectivity class. */
+#define HOSTPING_ERR_NO_ROUTE 12
 
 /* hostping_loopback_res.addr_mode: how a live probe addressed its port. */
 #define HOSTPING_ADDR_NONE 0       /* no live probe (sim) */

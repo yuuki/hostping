@@ -24,6 +24,11 @@ pub const ERR_TIMEOUT = 4;
 pub const ERR_CONNECT = 5;
 pub const ERR_NO_GDR = 6;
 pub const ERR_PORT = 7;
+pub const ERR_NO_LID = 8;
+pub const ERR_PORT_NOT_ACTIVE = 9;
+pub const ERR_PORT_UNUSABLE = 10;
+pub const ERR_DEVICE_QUERY = 11;
+pub const ERR_NO_ROUTE = 12;
 
 pub const LoopbackReq = extern struct {
     device: [NAME_LEN]u8,
@@ -193,16 +198,25 @@ comptime {
     verifyConst("HOSTPING_ERR_CONNECT", ERR_CONNECT, c.HOSTPING_ERR_CONNECT);
     verifyConst("HOSTPING_ERR_NO_GDR", ERR_NO_GDR, c.HOSTPING_ERR_NO_GDR);
     verifyConst("HOSTPING_ERR_PORT", ERR_PORT, c.HOSTPING_ERR_PORT);
+    verifyConst("HOSTPING_ERR_NO_LID", ERR_NO_LID, c.HOSTPING_ERR_NO_LID);
+    verifyConst("HOSTPING_ERR_PORT_NOT_ACTIVE", ERR_PORT_NOT_ACTIVE, c.HOSTPING_ERR_PORT_NOT_ACTIVE);
+    verifyConst("HOSTPING_ERR_PORT_UNUSABLE", ERR_PORT_UNUSABLE, c.HOSTPING_ERR_PORT_UNUSABLE);
+    verifyConst("HOSTPING_ERR_DEVICE_QUERY", ERR_DEVICE_QUERY, c.HOSTPING_ERR_DEVICE_QUERY);
+    verifyConst("HOSTPING_ERR_NO_ROUTE", ERR_NO_ROUTE, c.HOSTPING_ERR_NO_ROUTE);
     // verbsRC maps each error class to the code the header documents for it.
     verifyConst("verbsRC(NoDevice)", errclass.verbsRC(error.NoDevice), c.HOSTPING_ERR_NO_DEVICE);
     verifyConst("verbsRC(Pd)", errclass.verbsRC(error.Pd), c.HOSTPING_ERR_VERBS);
-    verifyConst("verbsRC(Device)", errclass.verbsRC(error.Device), c.HOSTPING_ERR_VERBS);
-    verifyConst("verbsRC(QueryPort)", errclass.verbsRC(error.QueryPort), c.HOSTPING_ERR_VERBS);
-    verifyConst("verbsRC(QueryGid)", errclass.verbsRC(error.QueryGid), c.HOSTPING_ERR_VERBS);
+    verifyConst("verbsRC(Device)", errclass.verbsRC(error.Device), c.HOSTPING_ERR_DEVICE_QUERY);
+    verifyConst("verbsRC(QueryPort)", errclass.verbsRC(error.QueryPort), c.HOSTPING_ERR_DEVICE_QUERY);
+    verifyConst("verbsRC(QueryGid)", errclass.verbsRC(error.QueryGid), c.HOSTPING_ERR_DEVICE_QUERY);
     verifyConst("verbsRC(Timeout)", errclass.verbsRC(error.Timeout), c.HOSTPING_ERR_TIMEOUT);
-    verifyConst("verbsRC(Connect)", errclass.verbsRC(error.Connect), c.HOSTPING_ERR_CONNECT);
+    verifyConst("verbsRC(Connect)", errclass.verbsRC(error.Connect), c.HOSTPING_ERR_NO_ROUTE);
+    verifyConst("verbsRC(Rtr)", errclass.verbsRC(error.Rtr), c.HOSTPING_ERR_CONNECT);
     verifyConst("verbsRC(NoGDR)", errclass.verbsRC(error.NoGDR), c.HOSTPING_ERR_NO_GDR);
     verifyConst("verbsRC(Gid)", errclass.verbsRC(error.Gid), c.HOSTPING_ERR_PORT);
+    verifyConst("verbsRC(NoLid)", errclass.verbsRC(error.NoLid), c.HOSTPING_ERR_NO_LID);
+    verifyConst("verbsRC(PortDown)", errclass.verbsRC(error.PortDown), c.HOSTPING_ERR_PORT_NOT_ACTIVE);
+    verifyConst("verbsRC(Port)", errclass.verbsRC(error.Port), c.HOSTPING_ERR_PORT_UNUSABLE);
 }
 
 test "C header and Zig structs agree on layout" {

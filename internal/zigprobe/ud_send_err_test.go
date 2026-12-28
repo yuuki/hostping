@@ -11,16 +11,8 @@ import (
 // The loop counts a probe by the error Send returns: ErrUnavailable leaves it
 // out, ErrNoRoute is a loss it records as a connection failure, and anything
 // else is a plain loss. So each failure must match the sentinels listed and
-// no other. The codes are the HOSTPING_ERR_* values of include/hostping.h.
+// no other.
 func TestUDSendErrDecidesHowTheProbeCounts(t *testing.T) {
-	const (
-		rcGeneric  = 1
-		rcNoDevice = 2
-		rcVerbs    = 3
-		rcTimeout  = 4
-		rcConnect  = 5
-		rcPort     = 7
-	)
 	cases := []struct {
 		name        string
 		rc          int
@@ -29,25 +21,27 @@ func TestUDSendErrDecidesHowTheProbeCounts(t *testing.T) {
 		noRoute     bool
 		text        string
 	}{
-		{"port, link layers differ", rcPort, "Port: link layers differ (RoCE and InfiniBand)", true, false,
-			"mutual probe endpoint unavailable: probe failed: Port: link layers differ (RoCE and InfiniBand)"},
 		{"port, no GID", rcPort, "Gid", true, false,
 			"mutual probe endpoint unavailable: no active rocev2 gid: Gid"},
-		{"port, unknown name", rcPort, "Renamed: some detail", true, false,
-			"mutual probe endpoint unavailable: probe failed: Renamed: some detail"},
-		// The code decides here, not the name.
-		{"port, connect name", rcPort, "Connect", true, false,
+		{"port, no LID", rcNoLID, "NoLid: some detail", true, false,
+			"mutual probe endpoint unavailable: infiniband port has no lid: NoLid: some detail"},
+		{"port, not active", rcPortNotActive, "PortDown: some detail", true, false,
+			"mutual probe endpoint unavailable: infiniband port not active: PortDown: some detail"},
+		{"port, link layers differ", rcPortUnusable, "Port: link layers differ (RoCE and InfiniBand)", true, false,
+			"mutual probe endpoint unavailable: probe failed: Port: link layers differ (RoCE and InfiniBand)"},
+		{"device query", rcDeviceQuery, "Device: errno=5", true, false,
+			"mutual probe endpoint unavailable: probe failed: Device: errno=5"},
+		{"no route", rcNoRoute, "Connect", false, true, "no route to mutual probe peer: Connect"},
+		// The code decides, not the name.
+		{"no route, unknown name", rcNoRoute, "Renamed: some detail", false, true,
+			"no route to mutual probe peer: Renamed: some detail"},
+		{"port, connect name", rcPortUnusable, "Connect", true, false,
 			"mutual probe endpoint unavailable: probe failed: Connect"},
+		{"connect, connect name", rcConnect, "Connect", false, false, "probe failed: Connect"},
 
-		{"connect, no address handle", rcConnect, "Connect", false, true,
-			"no route to mutual probe peer: Connect"},
-		{"connect, no address handle with detail", rcConnect, "Connect: some detail", false, true,
-			"no route to mutual probe peer: Connect: some detail"},
-
-		// The same code without the Connect name is a send that failed.
+		// A send that failed.
 		{"connect, post failed", rcConnect, "Post", false, false, "probe failed: Post"},
-		{"connect, unknown name", rcConnect, "Renamed: some detail", false, false, "probe failed: Renamed: some detail"},
-		{"verbs, connect name", rcVerbs, "Connect", false, false, "probe failed: Connect"},
+		{"verbs", rcVerbs, "Qp", false, false, "probe failed: Qp"},
 		{"timeout", rcTimeout, "Timeout", false, false, "probe failed: Timeout"},
 		{"generic", rcGeneric, "endpoint index out of range", false, false, "probe failed: endpoint index out of range"},
 		{"no device", rcNoDevice, "NoDevice: source endpoint not open", false, false,

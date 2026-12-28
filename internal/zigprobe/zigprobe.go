@@ -209,7 +209,7 @@ func callMutual(src, dst model.RNIC, req C.hostping_mutual_req) (model.MutualMea
 		// Only a connectivity-class failure is a real "these two RNICs cannot
 		// reach each other" measurement. Setup failures (missing device, no
 		// GID, allocation) become errors so the engine can skip the pair.
-		if connectivityRC(rc) && res.connected == 0 {
+		if connectivityRC(int(rc)) && res.connected == 0 {
 			return model.MutualMeasurement{Src: src.ID, Dst: dst.ID, Connected: false, LossRatio: 1, Reliable: res.reliable != 0}, nil
 		}
 		return model.MutualMeasurement{}, mapProbeErr(int(rc), C.GoString(&res.err[0]))
@@ -249,28 +249,6 @@ func addrMode(v int) string {
 		return model.AddrIBLIDGRH
 	}
 	return ""
-}
-
-// connectivityRC reports whether rc means the RoCE path itself failed (QP
-// handshake, completion error or timeout) rather than local probe setup.
-func connectivityRC(rc C.int) bool {
-	return rc == C.HOSTPING_ERR_CONNECT || rc == C.HOSTPING_ERR_TIMEOUT
-}
-
-func mapProbeErr(rc int, msg string) error {
-	if msg == "" {
-		msg = "probe failed"
-	}
-	switch rc {
-	case int(C.HOSTPING_ERR_NO_GDR):
-		return fmt.Errorf("%w: %s", model.ErrNoGDR, msg)
-	case int(C.HOSTPING_ERR_NO_DEVICE):
-		return fmt.Errorf("%w: %s", model.ErrNoDevice, msg)
-	case int(C.HOSTPING_ERR_PORT):
-		return portErr(msg)
-	default:
-		return fmt.Errorf("%w: %s", model.ErrProbe, msg)
-	}
 }
 
 // ReleaseGPU implements engine.GPUReleaser: it hands back the CUDA/HIP
