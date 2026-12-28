@@ -15,12 +15,19 @@ becomes the notes of its GitHub Release (see
   `HOSTPING_ERR_PORT_UNUSABLE`, `HOSTPING_ERR_DEVICE_QUERY` and
   `HOSTPING_ERR_NO_ROUTE`. `HOSTPING_ERR_PORT` now means only that there is no
   active RoCEv2 GID. The binaries no longer read the kind of a probe failure
-  from the error text, which has not changed. Install the binaries and the
-  library together: a mixed pair can report a wrong reason, or count a probe
-  or a pair wrongly (#82).
+  from the error text, which has not changed (#82).
+- The Zig probe library is linked into `hostping` and `hostpingctl`, so they
+  cannot run with probe code from another build. The tarball and packages no
+  longer contain `libhostping_probe.so`, and both binaries now link
+  `libibverbs.so.1` directly. A binary with a file capability no longer needs
+  an `ldconfig` entry; see [Upgrades](docs/operations.md#stopping-upgrading-and-rolling-back)
+  for removing an old one (#81).
 
 ### Fixed
 
+- The `zig` label of `hostping.build.info` and the `zig probe` part of the
+  version output show the version of the build. They were always `0.2.0`
+  (#81).
 - When `ibv_query_device` fails, the skip reason is now a probe error with the
   error number the call returned, for example `probe failed: Device: errno=5`
   (#84). It was `no active rocev2 gid: Device`, although no GID had been read.

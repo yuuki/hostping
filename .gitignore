@@ -2,6 +2,7 @@
 /zig/zig-out/
 /zig/.zig-cache/
 /zig/zig-cache/
+/internal/zigprobe/probe_stamp.c
 *.o
 *.a
 *.so

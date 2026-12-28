@@ -22,7 +22,6 @@ The tarball has one top-level directory:
 hostping-X.Y.Z/
   hostping
   hostpingctl
-  libhostping_probe.so
   LICENSE  NOTICE  PATENTS.md  README.md
   docs/architecture.svg  docs/architecture-detail.svg
   docs/operations.md  docs/design.md  docs/metrics.md  docs/runbook.md
@@ -30,14 +29,13 @@ hostping-X.Y.Z/
   contrib/systemd/hostping.default
 ```
 
-Install it as [docs/operations.md](operations.md#install) describes. The three
-binaries must stay in one directory, because `hostping` and `hostpingctl` find
-`libhostping_probe.so` through an `$ORIGIN` rpath.
+Install it as [docs/operations.md](operations.md#install) describes. The Zig
+probe library is linked into both binaries, so neither can run with probe code
+from another build.
 
 The `.deb` and `.rpm` contain:
 
-- the same three binaries in `/usr/lib/hostping/`, with `/usr/bin` symlinks
-  (`$ORIGIN` resolves through them)
+- the same two binaries in `/usr/lib/hostping/`, with `/usr/bin` symlinks
 - the systemd unit, with `ExecStart` rewritten to that directory
 - `/etc/default/hostping` as a config file
 - the guides in `/usr/share/doc/hostping/`, with both architecture diagrams
@@ -71,18 +69,12 @@ Run it in the dev container (`make docker-dist`) rather than on macOS.
 | Requirement | Why |
 | --- | --- |
 | Linux x86_64 with glibc **2.28** or newer | The build links against glibc 2.28 (see below). |
-| `libibverbs.so.1` from rdma-core **32** or newer | The probe library needs the `IBVERBS_1.11` symbol version (`ibv_query_gid_ex`). Install it from the host's distribution (`libibverbs1` on Debian/Ubuntu, `libibverbs` on RHEL-family). |
+| `libibverbs.so.1` from rdma-core **32** or newer | Both binaries need the `IBVERBS_1.11` symbol version (`ibv_query_gid_ex`). Install it from the host's distribution (`libibverbs1` on Debian/Ubuntu, `libibverbs` on RHEL-family). |
 | Optional: `libcuda.so.1` or `libcudart.so.*`, `libamdhip64.so` | Loaded with `dlopen` only when a GPU endpoint is probed. Without them the GPU endpoints are skipped with a reason; the binaries start and run without them. |
 
-`hostping` and `hostpingctl` themselves need only `libc.so.6`,
-`libresolv.so.2`, `libpthread.so.0`, and the bundled `libhostping_probe.so`.
-The probe library adds `libibverbs.so.1`, `libdl.so.2`, and the dynamic loader.
-
-The binaries' `RUNPATH` starts with `$ORIGIN`. It also carries the two
-development paths from the cgo directive in `internal/zigprobe`:
-`$ORIGIN/../zig/zig-out/lib` and the build container's
-`/src/.../zig/zig-out/lib`. Neither exists on an installed host, and both come
-after `$ORIGIN`.
+`hostping` and `hostpingctl` need only `libibverbs.so.1`, `libc.so.6`,
+`libresolv.so.2`, `libpthread.so.0`, `libdl.so.2` and the dynamic loader. They
+have no `RUNPATH`.
 
 Checked by running `hostping --version`, `hostpingctl version`, and
 `hostpingctl diagnose --sim` from an extracted tarball in amd64 containers:
@@ -111,15 +103,14 @@ but the only common distribution that old (RHEL/CentOS 7) is out of support.
 rdma-core 32 (above) already rules out distributions older than these. Raise
 `GLIBC_VERSION` only together with this page.
 
-`make dist` runs `make check-glibc`, which fails if any of the three binaries
-needs a `GLIBC_` symbol version newer than `GLIBC_VERSION`. With 2.28 the newest
+`make dist` runs `make check-glibc`, which fails if either binary needs a
+`GLIBC_` symbol version newer than `GLIBC_VERSION`. With 2.28 the newest
 required versions are:
 
 | File | Newest `GLIBC_` | Newest `IBVERBS_` |
 | --- | --- | --- |
-| `libhostping_probe.so` | `GLIBC_2.28` | `IBVERBS_1.11` |
-| `hostping` | `GLIBC_2.3.2` | none (through the probe library) |
-| `hostpingctl` | `GLIBC_2.3.2` | none (through the probe library) |
+| `hostping` | `GLIBC_2.28` | `IBVERBS_1.11` |
+| `hostpingctl` | `GLIBC_2.28` | `IBVERBS_1.11` |
 
 To check by hand in the container: `objdump -T bin/linux-amd64/<file> | grep -o
 'GLIBC_[0-9.]*' | sort -uV`.
@@ -145,7 +136,8 @@ To check by hand in the container: `objdump -T bin/linux-amd64/<file> | grep -o
    Silicon. On amd64 it runs `hostping --version` and
    `hostpingctl diagnose --sim` three times:
 
-   - from the extracted tarball
+   - from the extracted tarball, where the version output must also name the
+     tag's version for the probe code
    - from the `.deb` installed on Ubuntu, plus `systemd-analyze verify` of the
      unit
    - from the `.rpm` installed in a Rocky Linux 8 container
