@@ -16,6 +16,13 @@ becomes the notes of its GitHub Release (see
   The probe library returns `HOSTPING_ERR_VERBS` for this failure instead of
   `HOSTPING_ERR_PORT`, and an unknown error name under `HOSTPING_ERR_PORT` is
   now a generic probe error, not a missing GID (#82).
+- When a port or a GID cannot be read and no usable address is found, the skip
+  reason is now a probe error that names the failed call, for example
+  `probe failed: QueryPort: errno=5; ibv_query_port port 1` or
+  `probe failed: QueryGid: errno=5; ibv_query_gid port 1 index 3`. It was
+  `no active rocev2 gid: Gid`, or an InfiniBand port reason. An empty GID entry
+  is still a normal reading, and a device with a usable port is probed as
+  before (#83).
 
 ## [0.3.0] - 2026-12-23
 

@@ -63,26 +63,17 @@ const PortGid = struct {
     }
 };
 
-fn sysfsGidRoCEv2(ctx: *c.ibv_context, port: u8, index: u8) bool {
-    const dev = ctx.device orelse return false;
+/// sysfsGidType is the fallback for a failed ibv_query_gid_ex: on a kernel
+/// without the GID query ioctl that call also needs the entry's netdev, which
+/// a container's network namespace can hide.
+fn sysfsGidType(ctx: *c.ibv_context, port: u8, index: u8) portaddr.GidType {
+    const dev = ctx.device orelse return .unread;
     const name = std.mem.span(c.ibv_get_device_name(dev));
     var path_buf: [320]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "/sys/class/infiniband/{s}/ports/{d}/gid_attrs/types/{d}", .{ name, port, index }) catch return false;
-    var tmp: [64]u8 = undefined;
-    const raw = sysio.readAllAbs(path, &tmp) catch return false;
-    const n = raw.len;
-    var lower: [64]u8 = undefined;
-    const ln = @min(n, lower.len);
-    _ = std.ascii.lowerString(lower[0..ln], tmp[0..ln]);
-    return std.mem.indexOf(u8, lower[0..ln], "roce v2") != null;
-}
-
-fn gidIsRoCEv2(ctx: *c.ibv_context, port: u8, index: u8) bool {
-    var entry: c.ibv_gid_entry = std.mem.zeroes(c.ibv_gid_entry);
-    if (c.ibv_query_gid_ex(ctx, @as(u32, port), @as(u32, index), &entry, 0) == 0) {
-        return entry.gid_type == c.IBV_GID_TYPE_ROCE_V2;
-    }
-    return sysfsGidRoCEv2(ctx, port, index);
+    const path = std.fmt.bufPrintSentinel(&path_buf, "/sys/class/infiniband/{s}/ports/{d}/gid_attrs/types/{d}", .{ name, port, index }, 0) catch return .unread;
+    var buf: [64]u8 = undefined;
+    const n = sysio.readErrno(path, &buf);
+    return if (n < 0) portaddr.sysfsGidType(.{ .errno = @intCast(-n) }) else portaddr.sysfsGidType(.{ .text = buf[0..@intCast(n)] });
 }
 
 /// Clamps every reading of a device applies: ports past the fourth and GID
@@ -150,6 +141,9 @@ const Scan = struct {
     nports: usize,
     cands: [max_gids]GidCand,
     ncands: usize,
+    /// The first read that failed, null when every read succeeded. What it
+    /// would have said is missing from the fields above.
+    failed: ?portaddr.FailedRead,
 
     fn portList(self: *const Scan) []const portaddr.Port {
         return self.ports[0..self.nports];
@@ -157,6 +151,43 @@ const Scan = struct {
 
     fn candList(self: *const Scan) []const GidCand {
         return self.cands[0..self.ncands];
+    }
+
+    fn noteFailed(self: *Scan, f: portaddr.FailedRead) void {
+        if (self.failed == null) self.failed = f;
+    }
+
+    /// readGid is the GID at `index` when it is a RoCEv2 GID. null is an
+    /// empty entry, a GID of another type, or a read that failed, which it
+    /// notes.
+    fn readGid(self: *Scan, ctx: *c.ibv_context, port: u8, index: u8) ?c.ibv_gid {
+        var gid: c.ibv_gid = std.mem.zeroes(c.ibv_gid);
+        // ibv_query_gid returns -1 and leaves the reason in errno.
+        std.c._errno().* = 0;
+        if (c.ibv_query_gid(ctx, port, index, &gid) != 0) {
+            const errno = std.c._errno().*;
+            if (!portaddr.emptyGid(errno)) {
+                self.noteFailed(.{ .call = .ibv_query_gid, .port = port, .index = index, .errno = errno });
+            }
+            return null;
+        }
+        if (gidZero(gid)) return null;
+
+        var entry: c.ibv_gid_entry = std.mem.zeroes(c.ibv_gid_entry);
+        // ibv_query_gid_ex returns the errno value itself.
+        const rc = c.ibv_query_gid_ex(ctx, @as(u32, port), @as(u32, index), &entry, 0);
+        if (rc == 0) return if (entry.gid_type == c.IBV_GID_TYPE_ROCE_V2) gid else null;
+        switch (sysfsGidType(ctx, port, index)) {
+            .rocev2 => return gid,
+            .other => return null,
+            .unread => {
+                // ENODATA: the entry was removed after ibv_query_gid read it.
+                if (rc != portaddr.e_nodata) {
+                    self.noteFailed(.{ .call = .ibv_query_gid_ex, .port = port, .index = index, .errno = rc });
+                }
+                return null;
+            },
+        }
     }
 
     /// collectRoceV2 walks one active RoCE port's GID table in index order:
@@ -167,10 +198,7 @@ const Scan = struct {
         var found: u16 = 0;
         var gi: u8 = 0;
         while (gi < glen) : (gi += 1) {
-            var gid: c.ibv_gid = std.mem.zeroes(c.ibv_gid);
-            if (c.ibv_query_gid(ctx, port, gi, &gid) != 0) continue;
-            if (gidZero(gid)) continue;
-            if (!gidIsRoCEv2(ctx, port, gi)) continue;
+            const gid = self.readGid(ctx, port, gi) orelse continue;
             found += 1;
             if (self.ncands >= max_gids) continue;
             const kind = gidsel.kindOf(gidRaw(&gid).*);
@@ -211,7 +239,7 @@ const Scan = struct {
 
 /// scanDevice reads the device once: ibv_query_device, then ibv_query_port
 /// for each port and, for each active RoCE port, its GID table. A port whose
-/// query fails is left out, as if the device did not have it.
+/// query fails is left out, and the scan remembers the failure (Scan.failed).
 fn scanDevice(ctx: *c.ibv_context) !Scan {
     var s: Scan = .{
         .caps = try deviceCaps(ctx),
@@ -220,11 +248,16 @@ fn scanDevice(ctx: *c.ibv_context) !Scan {
         .nports = 0,
         .cands = undefined,
         .ncands = 0,
+        .failed = null,
     };
     var port: u8 = 1;
     while (port <= s.caps.nports and s.nports < max_ports) : (port += 1) {
         var pattr: c.ibv_port_attr = undefined;
-        if (c.___ibv_query_port(ctx, port, &pattr) != 0) continue;
+        const rc = c.___ibv_query_port(ctx, port, &pattr);
+        if (rc != 0) {
+            s.noteFailed(.{ .call = .ibv_query_port, .port = port, .errno = rc });
+            continue;
+        }
         const ll = linkLayer(pattr.link_layer);
         const active = pattr.state == c.IBV_PORT_ACTIVE;
         // Only an active RoCE port can carry a RoCEv2 GID; an InfiniBand
@@ -244,14 +277,20 @@ fn scanDevice(ctx: *c.ibv_context) !Scan {
 }
 
 /// pickPortGid is the RoCEv2 GID a mutual probe addresses the device by
-/// (gidsel.preferred); error.Gid when the device has only link-local ones.
+/// (gidsel.preferred). A device with only link-local ones fails with
+/// error.Gid, or with the failed read that could have hidden another one.
 fn pickPortGid(scan: *const Scan) !PortGid {
-    const i = gidsel.preferred(scan.candList()) orelse return error.Gid;
+    const i = gidsel.preferred(scan.candList()) orelse {
+        const s = portaddr.noAddress(scan.failed, .no_rocev2_gid);
+        storeSkipDetail(s, scan.portList());
+        return portaddr.skipError(s);
+    };
     return gidToPort(scan.cands[i], scan.caps.max_rd);
 }
 
 fn storeSkipDetail(s: portaddr.Skip, ports: []const portaddr.Port) void {
     qp_err_detail.clear();
+    if (s == .unread) return s.unread.store(&qp_err_detail);
     for (ports) |p| {
         if (!p.link_layer.isInfiniBand()) continue;
         switch (s) {
@@ -263,7 +302,7 @@ fn storeSkipDetail(s: portaddr.Skip, ports: []const portaddr.Port) void {
                 qp_err_detail.set("infiniband port {d} not active", .{p.num});
                 return;
             },
-            .no_rocev2_gid => return,
+            .no_rocev2_gid, .unread => return,
         }
     }
 }
@@ -277,9 +316,11 @@ const Target = union(enum) {
 
 /// resolvePort decides how to address the device (portaddr.plan) from its
 /// scan. A device with no usable port fails with the skip's error: error.Gid
-/// for RoCE, as it always did, error.PortDown or error.NoLid for InfiniBand.
+/// for RoCE, as it always did, error.PortDown or error.NoLid for InfiniBand,
+/// error.QueryPort or error.QueryGid when a failed read could have hidden a
+/// usable port.
 fn resolvePort(ctx: *c.ibv_context, scan: *const Scan) !Target {
-    return switch (portaddr.plan(scan.portList())) {
+    return switch (portaddr.plan(scan.portList(), scan.failed)) {
         .rocev2 => .rocev2,
         .ib => |ib| .{ .ib = try scan.ibPortAddr(ctx, ib.port, ib.lid) },
         .skip => |s| {
@@ -403,7 +444,10 @@ fn storeWcStatus(status: c_uint) void {
 }
 
 comptime {
-    // portaddr.retryOtherMode works on the raw numbers.
+    // portaddr.emptyGid and retryOtherMode work on the raw numbers.
+    std.debug.assert(c.EAGAIN == portaddr.e_again);
+    std.debug.assert(c.EINVAL == portaddr.e_inval);
+    std.debug.assert(c.ENODATA == portaddr.e_nodata);
     std.debug.assert(c.IBV_WC_BAD_RESP_ERR == portaddr.wc_bad_resp_err);
     std.debug.assert(c.IBV_WC_REM_INV_REQ_ERR == portaddr.wc_rem_inv_req_err);
     std.debug.assert(c.IBV_WC_REM_ACCESS_ERR == portaddr.wc_rem_access_err);
