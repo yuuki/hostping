@@ -42,9 +42,11 @@ func TestPortErrNamesTheSkipReason(t *testing.T) {
 // (7) from a library before the fix.
 func TestDeviceQueryFailureIsAProbeError(t *testing.T) {
 	for _, rc := range []int{3, 7} {
-		err := mapProbeErr(rc, "Device")
-		if !errors.Is(err, model.ErrProbe) || errors.Is(err, model.ErrNoGID) || err.Error() != "probe failed: Device" {
-			t.Errorf("mapProbeErr(%d, Device) = %v, want probe failed: Device", rc, err)
+		for _, msg := range []string{"Device", "Device: errno=5"} {
+			err := mapProbeErr(rc, msg)
+			if want := "probe failed: " + msg; !errors.Is(err, model.ErrProbe) || errors.Is(err, model.ErrNoGID) || err.Error() != want {
+				t.Errorf("mapProbeErr(%d, %q) = %v, want %s", rc, msg, err, want)
+			}
 		}
 	}
 }

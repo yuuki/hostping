@@ -111,7 +111,12 @@ const DevCaps = struct {
 
 fn deviceCaps(ctx: *c.ibv_context) !DevCaps {
     var dattr: c.ibv_device_attr = std.mem.zeroes(c.ibv_device_attr);
-    if (c.ibv_query_device(ctx, &dattr) != 0) return error.Device;
+    // It returns the errno value itself; the thread's errno may be stale.
+    const rc = c.ibv_query_device(ctx, &dattr);
+    if (rc != 0) {
+        qp_err_detail.setErrno(rc);
+        return error.Device;
+    }
     var rd: u8 = 16;
     const dev_rd: u8 = @intCast(@max(@as(i32, 0), @min(dattr.max_qp_rd_atom, 16)));
     if (dev_rd > 0) {
