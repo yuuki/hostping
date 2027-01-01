@@ -121,3 +121,14 @@ updates it after a `uses:` line changed), and `zig build test` plus the Go tests
 govulncheck; `make help` lists every target. [AGENTS.md](../AGENTS.md) says
 which extra checks a change needs; [CONTRIBUTING.md](../CONTRIBUTING.md) is
 the short version.
+
+## Formal models
+
+[specs/](../specs/README.md) has formal models of three parts that depend on
+the order of events: the two reports of an uncorrectable PCIe error, the
+streaks across idle runs and restarts, and the synchronization of a collective
+round. `make test` replays committed executions of the first two against the
+daemon loop and needs no extra tool. `make test-quint` checks the models and
+needs Node.js 20, Java 21 and Python 3.12; `make test-mbt` replays new random
+executions and needs Node.js 20 and Python 3.12. CI runs both every week and
+when the workflow is started by hand.

@@ -8,6 +8,14 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
+### Added
+
+- Formal models in [specs/](specs/README.md), in Quint, of the two reports of
+  an uncorrectable PCIe error, of the streaks across idle runs and restarts,
+  and of the synchronization of a collective round. `make test-quint` checks
+  them, and the Go tests replay executions of the first two against the daemon
+  loop.
+
 ### Fixed
 
 - Every uncorrectable PCIe link error is now named by two reports. An error

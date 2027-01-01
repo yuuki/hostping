@@ -28,7 +28,7 @@ make check     # golangci-lint, go vet, zig fmt, workflow lint, tests with -race
 ```
 
 [AGENTS.md](AGENTS.md) lists the extra checks a change needs (fuzzing,
-golden files, hardware runs).
+golden files, formal models, hardware runs).
 
 ## Commit messages
 
