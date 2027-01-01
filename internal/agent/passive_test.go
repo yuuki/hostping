@@ -718,6 +718,50 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 	}
 }
 
+// An error that was counted as an idle-mode run started is named by the run's
+// report. When load returns and that report is discarded, no report has named
+// it yet, and the run may have taken so long that the next window counted an
+// error too. Both are still named by two reports, and so is one that a third
+// window replaces after a single report.
+func TestPassiveWatchOwesReplacedErrorsTwoReports(t *testing.T) {
+	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
+	t0 := time.Unix(1_700_000_000, 0)
+	named := map[int]int{}
+	count := func(n int) {
+		p.observe(&model.PCIePassive{Sampled: true, Findings: []model.PCIeLinkFinding{{
+			Link: "pcie.rnic2", State: model.PCIeLinkUncorrectable, WindowSeconds: 60, LastEvent: t0.Add(time.Duration(n) * time.Minute),
+			Ends: []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": uint64(n)}}}}}})
+	}
+	report := func(at time.Time) {
+		t.Helper()
+		rep, ok := p.due(at, false)
+		if !ok || len(rep.Causes) != 1 {
+			t.Fatalf("report %+v (due %v), want one cause", rep.Causes, ok)
+		}
+		p.includePrevious(rep)
+		p.emitted(at, rep)
+		for n := 1; n <= 3; n++ {
+			if strings.Contains(rep.Causes[0].Evidence, fmt.Sprintf("SDES=%d", n)) {
+				named[n]++
+			}
+		}
+	}
+
+	count(1) // and an idle-mode run starts, whose report is discarded
+	count(2)
+	report(t0.Add(2 * time.Minute))
+	count(3)
+	report(t0.Add(3 * time.Minute))
+	p.observe(&model.PCIePassive{Sampled: true})
+	report(t0.Add(3*time.Minute + passiveConfig().IdleInterval))
+	if named[1] != 2 || named[2] != 2 || named[3] != 2 {
+		t.Fatalf("reports per error %v, want two each", named)
+	}
+	if len(p.events) != 0 {
+		t.Fatalf("events left behind: %v", p.events)
+	}
+}
+
 // An uncorrectable error on a link whose error rate already stands is a new
 // event, not more of the same cause: it is reported at once, although a
 // report named the link's rate a minute ago, and a second time like every

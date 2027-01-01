@@ -68,13 +68,21 @@ type passiveWatch struct {
 }
 
 type passiveEvent struct {
-	// previous is the evidence still due from the preceding window.
-	// Keep only its original evidence so repeated events stay bounded.
-	previous string
+	// previous are the earlier windows that fewer than passiveEventReports
+	// reports have named, oldest first. Every report of this event names
+	// them too, so each of them leaves after two reports at the latest.
+	previous []owedWindow
 	window   time.Time
 	counted  model.RootCause
 	reports  int
 	ended    bool
+}
+
+// owedWindow is an uncorrectable window that a newer one replaced: its
+// original evidence, and how many reports have named it.
+type owedWindow struct {
+	evidence string
+	reports  int
 }
 
 func newPassiveWatch(cfg config.Config, g topology.Graph, logf func(string, ...any)) *passiveWatch {
@@ -141,8 +149,11 @@ func (p *passiveWatch) observe(pcie *model.PCIePassive) {
 		window := eventWindow(pcie.Findings, c.Links[0])
 		if ev := p.events[k]; ev == nil || !ev.window.Equal(window) {
 			next := &passiveEvent{window: window, counted: c}
-			if ev != nil && ev.reports < passiveEventReports {
-				next.previous = ev.counted.Evidence
+			if ev != nil {
+				next.previous = ev.previous
+				if ev.reports < passiveEventReports {
+					next.previous = append(next.previous, owedWindow{evidence: ev.counted.Evidence, reports: ev.reports})
+				}
 			}
 			p.events[k] = next
 			delete(p.named, k)
@@ -265,20 +276,20 @@ func (p *passiveWatch) due(now time.Time, hostIdle bool) (model.Report, bool) {
 	}, true
 }
 
-// includePrevious repeats the previous event alongside a new one if the
-// two happened less than one reporting interval apart. One cause keeps
-// the diagnosis counter at one increment per link for this report.
+// includePrevious repeats the earlier events that are still owed a report
+// alongside the new one that replaced them. One cause keeps the diagnosis
+// counter at one increment per link for this report.
 func (p *passiveWatch) includePrevious(rep model.Report) {
 	if p == nil || len(p.events) == 0 {
 		return
 	}
 	for i, c := range rep.Causes {
 		ev := p.events[passiveKey(c)]
-		if ev == nil || ev.previous == "" {
+		if ev == nil || (rep.Trigger != model.TriggerPassive && !eventWindow(rep.PCIeLinks, c.Links[0]).Equal(ev.window)) {
 			continue
 		}
-		if rep.Trigger == model.TriggerPassive || eventWindow(rep.PCIeLinks, c.Links[0]).Equal(ev.window) {
-			rep.Causes[i].Evidence += "; previous uncorrectable window (" + ev.previous + ")"
+		for _, w := range ev.previous {
+			rep.Causes[i].Evidence += "; previous uncorrectable window (" + w.evidence + ")"
 		}
 	}
 }
@@ -308,7 +319,10 @@ func (p *passiveWatch) emitted(now time.Time, rep model.Report) {
 			if rep.Trigger != model.TriggerPassive && !eventWindow(rep.PCIeLinks, c.Links[0]).Equal(ev.window) {
 				continue
 			}
-			ev.previous = ""
+			for i := range ev.previous {
+				ev.previous[i].reports++
+			}
+			ev.previous = slices.DeleteFunc(ev.previous, func(w owedWindow) bool { return w.reports >= passiveEventReports })
 			ev.reports++
 			if ev.ended && ev.reports >= passiveEventReports {
 				delete(p.events, k)
