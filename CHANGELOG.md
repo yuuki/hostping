@@ -8,7 +8,7 @@ becomes the notes of its GitHub Release (see
 
 ## [Unreleased]
 
-## [0.4.0-rc.1] - 2026-12-28
+## [0.4.0] - 2027-01-01
 
 ### Changed
 
