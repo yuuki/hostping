@@ -429,6 +429,7 @@ func fullReport() model.Report {
 			Reliable:     true,
 			CounterDrops: 7,
 			CrossRail:    true,
+			Error:        "Wc: src send: transport retry counter exceeded (12)",
 		}},
 		HostIdle:     true,
 		AbnormalRNIC: []string{"rnic0"},

@@ -8,6 +8,7 @@ const loopbuf = @import("loopbuf.zig");
 const memwarm = @import("memwarm.zig");
 const udtag = @import("udtag.zig");
 const portaddr = @import("portaddr.zig");
+const rcping = @import("rcping.zig");
 const gidsel = @import("gidsel.zig");
 const sim = @import("sim.zig");
 const types = @import("verbs_types.zig");
@@ -455,6 +456,15 @@ comptime {
     std.debug.assert(c.IBV_WC_RETRY_EXC_ERR == portaddr.wc_retry_exc_err);
     std.debug.assert(c.IBV_WC_RNR_RETRY_EXC_ERR == portaddr.wc_rnr_retry_exc_err);
     std.debug.assert(c.IBV_WC_RESP_TIMEOUT_ERR == portaddr.wc_resp_timeout_err);
+    // rcping classifies completions by the raw numbers too.
+    std.debug.assert(c.IBV_WC_SUCCESS == rcping.wc_success);
+    std.debug.assert(c.IBV_WC_LOC_LEN_ERR == rcping.wc_loc_len_err);
+    std.debug.assert(c.IBV_WC_LOC_QP_OP_ERR == rcping.wc_loc_qp_op_err);
+    std.debug.assert(c.IBV_WC_LOC_EEC_OP_ERR == rcping.wc_loc_eec_op_err);
+    std.debug.assert(c.IBV_WC_LOC_PROT_ERR == rcping.wc_loc_prot_err);
+    std.debug.assert(c.IBV_WC_WR_FLUSH_ERR == rcping.wc_wr_flush_err);
+    std.debug.assert(c.IBV_WC_MW_BIND_ERR == rcping.wc_mw_bind_err);
+    std.debug.assert(c.IBV_WC_LOC_ACCESS_ERR == rcping.wc_loc_access_err);
 }
 
 /// The InfiniBand addressing mode that last worked per device and port
@@ -496,13 +506,13 @@ fn copyGid(dst: *c.ibv_gid, src: c.ibv_gid) void {
     to.* = gidRaw(&src).*;
 }
 
-fn createRcQp(pd: *c.ibv_pd, cq: *c.ibv_cq) !*c.ibv_qp {
+fn createRcQp(pd: *c.ibv_pd, cq: *c.ibv_cq, depth: u32) !*c.ibv_qp {
     var qcap: c.ibv_qp_init_attr = std.mem.zeroes(c.ibv_qp_init_attr);
     qcap.send_cq = cq;
     qcap.recv_cq = cq;
     qcap.qp_type = c.IBV_QPT_RC;
-    qcap.cap.max_send_wr = 64;
-    qcap.cap.max_recv_wr = 64;
+    qcap.cap.max_send_wr = depth;
+    qcap.cap.max_recv_wr = depth;
     qcap.cap.max_send_sge = 1;
     qcap.cap.max_recv_sge = 1;
     return c.ibv_create_qp(pd, &qcap) orelse error.Qp;
@@ -917,9 +927,9 @@ fn prepareLoopback(device: []const u8, numa: i32, gpu_index: i32, gpu_bdf: []con
     // qp_setup_ns spans both creates and INIT→RTR→RTS, address retries
     // included.
     const t_qp = try timespecNs();
-    const qp_s = try createRcQp(dev.pd, cq);
+    const qp_s = try createRcQp(dev.pd, cq, 64);
     errdefer _ = c.ibv_destroy_qp(qp_s);
-    const qp_d = try createRcQp(dev.pd, cq);
+    const qp_d = try createRcQp(dev.pd, cq, 64);
     errdefer _ = c.ibv_destroy_qp(qp_d);
     const at = connectPair(qp_s, qp_d, tries.slice(), 0) orelse {
         qp_err_detail.append("after {d} {s}", .{ tries.n, tries.what });
@@ -1063,7 +1073,7 @@ fn registerGpuMr(pd: *c.ibv_pd, mem: gdr.DeviceMem, access: c_int) !*c.ibv_mr {
 
 // ---------------------------------------------------------------------------
 // Mutual probe over RC (--mutual-transport=rc, the default): a bidirectional
-// SEND ping-pong on one RC QP pair, unchanged from before the UD probe. RC
+// SEND ping-pong on one RC QP pair (rcping.zig runs the burst). RC
 // retransmits a lost packet for about half a second (retry_cnt 7), so an
 // isolated loss never shows; a partial timeout ratio appears only after an
 // outage long enough to exhaust the retries.
@@ -1090,23 +1100,17 @@ pub fn mutualVerbsRc(src: []const u8, dst: []const u8, msg: u32, iters: u32, tim
         return error.Port;
     }
 
-    const cq_a = try dev_a.createCq(128, null);
+    const n: u32 = if (iters == 0) 8 else @min(iters, 512);
+    // A ping that timed out leaves its send and receive posted. Each QP gets at
+    // most one of either per round trip, so this depth never fills up.
+    const depth = @max(n, 64);
+    const cq_a = try dev_a.createCq(2 * depth, null);
     defer _ = c.ibv_destroy_cq(cq_a);
-    const cq_b = try dev_b.createCq(128, null);
+    const cq_b = try dev_b.createCq(2 * depth, null);
     defer _ = c.ibv_destroy_cq(cq_b);
 
-    const qp_a = try createRcQp(dev_a.pd, cq_a);
-    defer _ = c.ibv_destroy_qp(qp_a);
-    const qp_b = try createRcQp(dev_b.pd, cq_b);
-    defer _ = c.ibv_destroy_qp(qp_b);
-
-    try qpInit(qp_a, pg_a.port);
-    try qpInit(qp_b, pg_b.port);
-    try qpRtr(qp_a, qp_b.*.qp_num, pg_a, pg_b, 64);
-    try qpRtr(qp_b, qp_a.*.qp_num, pg_b, pg_a, 64);
-    try qpRts(qp_a, pg_a.max_rd);
-    try qpRts(qp_b, pg_b.max_rd);
-
+    // The buffers come before the QPs so that the QPs are destroyed first: a
+    // ping that timed out can leave work requests that still name them.
     // hostping_mutual rejects a msg longer than this first.
     const bytes_aligned: usize = types.mutual_buf_bytes;
     const ba = try allocAligned(bytes_aligned, -1);
@@ -1118,65 +1122,114 @@ pub fn mutualVerbsRc(src: []const u8, dst: []const u8, msg: u32, iters: u32, tim
     const mrb = c.ibv_reg_mr(dev_b.pd, bb.ptr, bytes_aligned, c.IBV_ACCESS_LOCAL_WRITE) orelse return error.Mr;
     defer _ = c.ibv_dereg_mr(mrb);
 
-    const n: usize = if (iters == 0) 8 else @min(iters, 512);
+    const qp_a = try createRcQp(dev_a.pd, cq_a, depth);
+    defer _ = c.ibv_destroy_qp(qp_a);
+    const qp_b = try createRcQp(dev_b.pd, cq_b, depth);
+    defer _ = c.ibv_destroy_qp(qp_b);
+
+    try qpInit(qp_a, pg_a.port);
+    try qpInit(qp_b, pg_b.port);
+    try qpRtr(qp_a, qp_b.*.qp_num, pg_a, pg_b, 64);
+    try qpRtr(qp_b, qp_a.*.qp_num, pg_b, pg_a, 64);
+    try qpRts(qp_a, pg_a.max_rd);
+    try qpRts(qp_b, pg_b.max_rd);
+
+    var io: RcIo = .{
+        .src = .{ .qp = qp_a, .cq = cq_a, .mr = mra },
+        .dst = .{ .qp = qp_b, .cq = cq_b, .mr = mrb },
+        .len = @max(msg, 1),
+    };
     var rtts: [512]u64 = undefined;
-    var recvd: u32 = 0;
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        const ab = pingOnce(qp_a, cq_a, mra, qp_b, cq_b, mrb, @max(msg, 1), timeout_ms) catch continue;
-        const ba_rtt = pingOnce(qp_b, cq_b, mrb, qp_a, cq_a, mra, @max(msg, 1), timeout_ms) catch continue;
-        rtts[recvd] = ab + ba_rtt;
-        recvd += 1;
+    const burst = rcping.burst(&io, @as(u64, timeout_ms) * 1_000_000, rtts[0..n]);
+    const stop: ?anyerror = if (burst.stop) |why| switch (why) {
+        .fault => |f| blk: {
+            storeRcFault(f);
+            break :blk if (f.isLocal()) error.LocalWc else error.Wc;
+        },
+        .call => |err| err,
+    } else null;
+    // With nothing answered, a failure of this host leaves no measurement. The
+    // errors it stops on are not connectivity-class (errclass.zig).
+    if (burst.stop) |why| {
+        if (why.isLocal() and burst.recvd == 0) return stop.?;
     }
 
-    const connected: i32 = if (recvd > 0) 1 else 0;
-    const slice = rtts[0..recvd];
+    const slice = rtts[0..burst.recvd];
     return .{
         .rtt_p50 = sim.percentile(slice, 50),
         .rtt_p99 = sim.percentile(slice, 99),
-        .sent = @intCast(n),
-        .recvd = recvd,
-        .connected = connected,
+        .sent = burst.sent(n),
+        .recvd = burst.recvd,
+        .connected = if (burst.recvd > 0) 1 else 0,
         .reliable = 1,
+        .stop = stop,
     };
 }
 
-fn pingOnce(qp_s: [*c]c.ibv_qp, cq_s: [*c]c.ibv_cq, mr_s: [*c]c.ibv_mr, qp_r: [*c]c.ibv_qp, cq_r: [*c]c.ibv_cq, mr_r: [*c]c.ibv_mr, len: u32, timeout_ms: u32) !u64 {
-    var rsge: c.ibv_sge = .{ .addr = @intFromPtr(mr_r.*.addr), .length = len, .lkey = mr_r.*.lkey };
-    var rwr: c.ibv_recv_wr = std.mem.zeroes(c.ibv_recv_wr);
-    rwr.sg_list = &rsge;
-    rwr.num_sge = 1;
-    var bad_r: ?*c.ibv_recv_wr = null;
-    if (c.ibv_post_recv(qp_r, &rwr, &bad_r) != 0) return error.Post;
-
-    var ssge: c.ibv_sge = .{ .addr = @intFromPtr(mr_s.*.addr), .length = len, .lkey = mr_s.*.lkey };
-    var swr: c.ibv_send_wr = std.mem.zeroes(c.ibv_send_wr);
-    swr.sg_list = &ssge;
-    swr.num_sge = 1;
-    swr.opcode = c.IBV_WR_SEND;
-    swr.send_flags = c.IBV_SEND_SIGNALED;
-    var bad_s: ?*c.ibv_send_wr = null;
-    const t0 = try timespecNs();
-    if (c.ibv_post_send(qp_s, &swr, &bad_s) != 0) return error.Post;
-    const deadline = t0 + @as(u64, timeout_ms) * 1_000_000;
-    var got_s = false;
-    var got_r = false;
-    var send_ok = false;
-    var recv_ok = false;
-    var wc: c.ibv_wc = undefined;
-    while ((!got_s or !got_r) and (try timespecNs()) < deadline) {
-        if (!got_s and c.ibv_poll_cq(cq_s, 1, &wc) > 0) {
-            got_s = true;
-            send_ok = wc.status == c.IBV_WC_SUCCESS;
-        }
-        if (!got_r and c.ibv_poll_cq(cq_r, 1, &wc) > 0) {
-            got_r = true;
-            recv_ok = wc.status == c.IBV_WC_SUCCESS;
-        }
-    }
-    if (!(send_ok and recv_ok)) return error.Timeout;
-    return (try timespecNs()) - t0;
+/// storeRcFault names the completion error that ended an RC burst in the
+/// probe's detail: "src send: transport retry counter exceeded (12)".
+fn storeRcFault(f: rcping.Fault) void {
+    const name = std.mem.span(c.ibv_wc_status_str(f.status));
+    qp_err_detail.set("{s} {s}: {s} ({d})", .{ @tagName(f.side), @tagName(f.op), name, f.status });
 }
+
+/// The verbs under rcping.burst: one RC QP pair with a CQ and a buffer per end.
+const RcIo = struct {
+    const End = struct { qp: *c.ibv_qp, cq: *c.ibv_cq, mr: *c.ibv_mr };
+
+    src: End,
+    dst: End,
+    len: u32,
+
+    fn end(self: *const RcIo, side: rcping.Side) End {
+        return if (side == .src) self.src else self.dst;
+    }
+
+    pub fn now(_: *RcIo) !u64 {
+        return timespecNs();
+    }
+
+    pub fn post(self: *RcIo, from: rcping.Side, seq: u64) !u64 {
+        const s = self.end(from);
+        const r = self.end(if (from == .src) .dst else .src);
+        var rsge: c.ibv_sge = .{ .addr = @intFromPtr(r.mr.addr), .length = self.len, .lkey = r.mr.lkey };
+        var rwr: c.ibv_recv_wr = std.mem.zeroes(c.ibv_recv_wr);
+        rwr.wr_id = rcping.wrId(seq, .recv);
+        rwr.sg_list = &rsge;
+        rwr.num_sge = 1;
+        var bad_r: ?*c.ibv_recv_wr = null;
+        try posted(c.ibv_post_recv(r.qp, &rwr, &bad_r));
+
+        var ssge: c.ibv_sge = .{ .addr = @intFromPtr(s.mr.addr), .length = self.len, .lkey = s.mr.lkey };
+        var swr: c.ibv_send_wr = std.mem.zeroes(c.ibv_send_wr);
+        swr.wr_id = rcping.wrId(seq, .send);
+        swr.sg_list = &ssge;
+        swr.num_sge = 1;
+        swr.opcode = c.IBV_WR_SEND;
+        swr.send_flags = c.IBV_SEND_SIGNALED;
+        var bad_s: ?*c.ibv_send_wr = null;
+        const t0 = try timespecNs();
+        try posted(c.ibv_post_send(s.qp, &swr, &bad_s));
+        return t0;
+    }
+
+    /// posted checks an ibv_post_* result, which is the errno itself. Here a
+    /// failed post is this host's own (LocalPost), not error.Post, which is
+    /// connectivity-class: rcping looks for the completion behind it first.
+    fn posted(rc: c_int) !void {
+        if (rc == 0) return;
+        qp_err_detail.setErrno(rc);
+        return error.LocalPost;
+    }
+
+    pub fn poll(self: *RcIo, side: rcping.Side) !?rcping.Completion {
+        var wc: c.ibv_wc = undefined;
+        const got = c.ibv_poll_cq(self.end(side).cq, 1, &wc);
+        if (got < 0) return error.LocalPoll;
+        if (got == 0) return null;
+        return .{ .wr_id = wc.wr_id, .status = @intCast(wc.status) };
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Mutual probe (ToN'24 §IV-A-2) over UD (--mutual-transport=ud).

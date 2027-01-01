@@ -1081,7 +1081,9 @@ one. How long that takes depends on what is running:
 
 - a loopback probe ends within `--timeout` (5 s) of a stalled transfer;
 - a mutual burst against a pair that does not answer can take
-  `--mutual-iters` × `--mutual-timeout` (32 s at the defaults);
+  `--mutual-iters` × `--mutual-timeout` (32 s at the defaults). With
+  `--mutual-transport=rc` it normally ends much sooner, when the RNIC gives up
+  retransmitting (about half a second);
 - the last OTLP push is bounded by the exporter's timeout.
 
 The unit's `TimeoutStopSec=90s` covers all of these. If systemd has to send
