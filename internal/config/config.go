@@ -48,7 +48,7 @@ type Config struct {
 	Iters uint32
 	// MutualIters is the number of round trips in one mutual burst. It is
 	// separate from Iters because a burst against a pair that does not answer
-	// takes MutualIters x MutualTimeout, which has to stay inside a daemon
+	// can take MutualIters x MutualTimeout, which has to stay inside a daemon
 	// shutdown (see docs/operations.md).
 	MutualIters uint32
 	// MemWarmup, when positive, has every host-memory loopback probe write
@@ -373,7 +373,7 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.Var(&boundedFloat{p: &c.UPIBytesPerFlit, max: MaxUPIBytesPerFlit}, "upi-bytes-per-flit", fmt.Sprintf("bytes of data one UPI data-flit count (UNC_UPI_TxL_FLITS.ALL_DATA) carries, for a processor whose ratio hostping has not measured; measure it against a known cross-socket load (0 = the measured per-model ratio, at most %d)", MaxUPIBytesPerFlit))
 	fs.Float64Var(&c.ThpLowFraction, "thp-low", c.ThpLowFraction, "fraction of RNIC line rate below which the host counts as idle")
 	fs.Var(&boundedUint32{p: &c.Iters, min: 1, max: MaxIters}, "iters", fmt.Sprintf("loopback probe iterations (small/large WRITE pairs) per measurement, 1 to %d", MaxIters))
-	fs.Var((*uint32Value)(&c.MutualIters), "mutual-iters", "round trips per mutual probe burst (a pair that does not answer costs this many --mutual-timeout)")
+	fs.Var((*uint32Value)(&c.MutualIters), "mutual-iters", "round trips per mutual probe burst (a pair that does not answer costs up to this many --mutual-timeout)")
 	fs.Var(&boundedDuration{p: &c.MemWarmup, max: MaxMemWarmup}, "mem-warmup", fmt.Sprintf("before each host-memory loopback probe, write the probe's NUMA-bound buffers from the CPU for this long so the memory subsystem is awake when measuring (0 = off, at most %v; GPU endpoints unaffected)", MaxMemWarmup))
 	fs.Var(&boundedUint32{p: &c.SmallMsgBytes, min: 1, max: MaxLargeMsgBytes}, "small-msg", fmt.Sprintf("small-message size in bytes (latency probe), 1 to %d MiB (a 0-byte WRITE measures nothing)", MaxLargeMsgBytes>>20))
 	fs.Var(&boundedUint32{p: &c.LargeMsgBytes, min: 1, max: MaxLargeMsgBytes}, "large-msg", fmt.Sprintf("large-message size in bytes (bandwidth probe), at most %d MiB", MaxLargeMsgBytes>>20))

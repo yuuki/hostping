@@ -78,6 +78,7 @@ type Engine struct {
 const (
 	logSkips       = "skips"
 	logMutualPairs = "mutual_pairs"
+	logMutualSkips = "mutual_skips"
 	logIBExcluded  = "ib_excluded"
 	logAddressing  = "addressing:"
 )
@@ -241,7 +242,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) (model.Report, error) 
 	e.reportInfiniBandExcluded()
 	pairs := e.Graph.MutualPairsFor(e.Cfg.MutualScope, e.Cfg.MutualInfiniBand)
 	e.reportMutualPairs(pairs)
-	mutual, err := e.mutual(ctx, sweptPairs(req, pairs))
+	mutual, err := e.mutual(ctx, req, pairs)
 	if err != nil {
 		return model.Report{}, err
 	}

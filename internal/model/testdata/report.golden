@@ -114,7 +114,8 @@
       "recv": 6,
       "reliable": true,
       "counter_drops": 3,
-      "cross_rail": true
+      "cross_rail": true,
+      "error": "Wc: src send: transport retry counter exceeded (12)"
     }
   ],
   "host_idle": true,

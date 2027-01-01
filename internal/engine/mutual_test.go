@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/yuuki/hostping/internal/config"
@@ -60,4 +62,54 @@ func TestEngineFallsBackToBurstBeforeWindowFills(t *testing.T) {
 	if want := len(g.MutualPairs(config.Defaults().MutualScope)); burst != want || len(rep.Mutual) != want {
 		t.Fatalf("want a burst over %d pairs, prober asked %d times, report %d", want, burst, len(rep.Mutual))
 	}
+}
+
+// A pair whose probe failed on this host has no row, so the log is the only
+// place that names it: once per change of the pairs, back to none included. A
+// run restricted to some RNICs and a run on the probe window say nothing.
+func TestEngineReportsMutualSkips(t *testing.T) {
+	g := topology.Fig2()
+	pairs := g.MutualPairs(config.Defaults().MutualScope)
+	name := func(p [2]model.RNIC) string { return p[0].ID + "-" + p[1].ID }
+	failing := map[string]bool{name(pairs[0]): true}
+	e := New(config.Defaults(), g, stubProber{mut: func(src, dst model.RNIC) (model.MutualMeasurement, error) {
+		if failing[src.ID+"-"+dst.ID] {
+			return model.MutualMeasurement{}, fmt.Errorf("%w: LocalWc: dst recv: local protection error (4)", model.ErrProbe)
+		}
+		return model.MutualMeasurement{Src: src.ID, Dst: dst.ID, Connected: true, Sent: 64, Recv: 64}, nil
+	}})
+	var lines []string
+	e.Logf = func(format string, args ...any) {
+		if l := fmt.Sprintf(format, args...); strings.Contains(l, "mutual pairs skipped") {
+			lines = append(lines, l)
+		}
+	}
+	run := func(req RunRequest, want ...string) model.Report {
+		t.Helper()
+		lines = nil
+		req.Mode = model.ModeIdle
+		rep := runWith(t, e, req)
+		if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("log: %q, want %q", lines, want)
+		}
+		return rep
+	}
+	skipped := func(n int, pairs string) string {
+		return fmt.Sprintf(`hostping: mutual pairs skipped count=%d reason="probe failed: LocalWc: dst recv: local protection error (4)" pairs=%s`, n, pairs)
+	}
+
+	run(RunRequest{OnlyRNICs: map[string]bool{pairs[0][0].ID: true, pairs[0][1].ID: true}})
+	rep := run(RunRequest{}, skipped(1, name(pairs[0])))
+	if len(rep.Mutual) != len(pairs)-1 || hasCause(rep, model.CauseRNICConnectFailure) {
+		t.Fatalf("want %d measured pairs and no connectivity cause, got %d, %v", len(pairs)-1, len(rep.Mutual), causeCodes(rep))
+	}
+	run(RunRequest{})
+	failing[name(pairs[1])] = true
+	run(RunRequest{}, skipped(2, name(pairs[0])+","+name(pairs[1])))
+	e.Mutual = stubWindow{ready: true}
+	run(RunRequest{})
+	e.Mutual = nil
+	failing = nil
+	run(RunRequest{}, "hostping: mutual pairs skipped none (every pair probed again)")
+	run(RunRequest{})
 }

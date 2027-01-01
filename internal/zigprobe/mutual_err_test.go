@@ -61,7 +61,7 @@ func TestMutualNoRouteIsAMeasurement(t *testing.T) {
 		m, err := p.Mutual(context.Background(),
 			model.RNIC{ID: "rnic0", Device: "hostping_absent0"},
 			model.RNIC{ID: "rnic1", Device: "hostping_absent0"})
-		if err != nil || m.Connected || m.LossRatio != 1 || !m.Reliable {
+		if err != nil || m.Connected || m.LossRatio != 1 || !m.Reliable || m.Error != "Connect" {
 			t.Errorf("%s: want a not-connected measurement, got m=%+v err=%v", transport, m, err)
 		}
 	}

@@ -1849,6 +1849,7 @@ transport:
   ratio appears only after an outage long enough to exhaust the retries, when
   the QP errors out and the remaining probes go unanswered. Sustained total
   loss is detected, but most of the short flaps that §IV-A-2 catches are not.
+  See [RC bursts that fail](#rc-bursts-that-fail).
 - `ud`: a UD request/reply, alternating which side sends the request. This is
   what the paper's timeout ratio needs, but it has not yet been exercised on
   RDMA hardware. A bug in it (queue key, address handle or GID choice, GRH
@@ -1869,6 +1870,29 @@ that arrives after its probe timed out is recognised as stale and never
 credited to a later probe. Receive buffers are re-posted as soon as they
 complete. An endpoint whose QP does report an error is reset (its queued
 completions drained) before it is used again.
+
+#### RC bursts that fail
+
+Each RC work request carries its probe's number, so a completion that arrives
+after its probe timed out is never credited to a later probe. A timeout alone
+does not end the burst, because RC may still be retransmitting.
+
+A completion error does end it. The QP is then in the error state and cannot
+answer again. The round trips not run count as sent and unanswered, so the
+timeout ratio is the same as if each had been waited for. The report's `mutual`
+entry names the error in `error`, for example
+`Wc: src send: transport retry counter exceeded (12)`. `src` and `dst` are the
+entry's RNICs. For a pair that could not be connected at all, `error` is the
+reason the live probe gave.
+
+An error that an RNIC raises about its own work request, such as
+`local protection error`, or a verbs call that fails says nothing about the
+path. It ends the burst too, and only the round trips run before it count. If
+none was answered, the pair has no `mutual` entry. It is then named in the log
+with every other pair whose probe failed on this host, once per change:
+`hostping: mutual pairs skipped count=1 reason="probe failed: LocalWc: dst recv: local protection error (4)" pairs=rnic0-rnic1`.
+
+#### Scheduled probing
 
 `--mutual-interval D` (default `0`, off) makes the daemon probe the way
 ToN'24 §IV-A-2 does instead. It requires `--mutual-transport=ud`. With `rc`

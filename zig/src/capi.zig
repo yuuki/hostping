@@ -225,6 +225,7 @@ export fn hostping_mutual(req: *const MutualReq, res: *MutualRes) i32 {
     res.recvd = out.recvd;
     res.connected = out.connected;
     res.reliable = out.reliable;
+    if (out.stop) |err| setVerbsErr(&res.err, err);
     // A lost live probe (RC or UD) is a timeout (recvd < sent), not an
     // Ethernet drop: drops come from the RNIC counters. Leave loss_ratio at 0.
     res.drops = 0;

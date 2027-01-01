@@ -234,6 +234,11 @@ type MutualMeasurement struct {
 	// keys), probed only under --mutual-scope=host. Its traffic leaves the
 	// rail, so its failures are judged apart from same-rail ones.
 	CrossRail bool `json:"cross_rail,omitempty"`
+	// Error is why a live pair could not be connected, or what ended the RC
+	// probe's burst before its last round trip, for example "Wc: src send:
+	// transport retry counter exceeded (12)". Empty when every round trip was
+	// run, answered or not.
+	Error string `json:"error,omitempty"`
 }
 
 // MutualScope selects which RNIC pairs the mutual probe measures.

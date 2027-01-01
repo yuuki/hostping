@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/topology"
@@ -25,15 +27,18 @@ func sweptPairs(req RunRequest, pairs [][2]model.RNIC) [][2]model.RNIC {
 }
 
 // mutual returns the run's mutual measurements: the scheduled probe's window
-// when it is running and full, else one burst per pair from the prober.
-func (e *Engine) mutual(ctx context.Context, pairs [][2]model.RNIC) ([]model.MutualMeasurement, error) {
+// when it is running and full, else one burst per pair from the prober. A pair
+// whose probe failed on this host measured nothing: it has no row, and a burst
+// over every pair logs it.
+func (e *Engine) mutual(ctx context.Context, req RunRequest, pairs [][2]model.RNIC) ([]model.MutualMeasurement, error) {
 	if e.Mutual != nil {
 		if ms, ready := e.Mutual.Snapshot(); ready {
 			return ms, nil
 		}
 	}
 	var out []model.MutualMeasurement
-	for _, pair := range pairs {
+	skips := map[string][]string{}
+	for _, pair := range sweptPairs(req, pairs) {
 		a, b := pair[0], pair[1]
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -41,13 +46,37 @@ func (e *Engine) mutual(ctx context.Context, pairs [][2]model.RNIC) ([]model.Mut
 		m, err := e.Prober.Mutual(ctx, a, b)
 		if err != nil {
 			if skippableProbe(err) {
+				skips[err.Error()] = append(skips[err.Error()], a.ID+"-"+b.ID)
 				continue
 			}
 			return nil, err
 		}
 		out = append(out, m)
 	}
+	if req.OnlyRNICs == nil {
+		// As for reportSkips: a run of a few RNICs does not speak for the host.
+		e.reportMutualSkips(skips)
+	}
 	return out, nil
+}
+
+// reportMutualSkips logs the pairs whose probe failed on this host, in one
+// line and only when the pairs or their reasons change, including back to none.
+// Such a pair has no row in the report, so nothing else names it.
+func (e *Engine) reportMutualSkips(skips map[string][]string) {
+	reasons := slices.Sorted(maps.Keys(skips))
+	parts := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		parts = append(parts, fmt.Sprintf("count=%d reason=%q pairs=%s", len(skips[r]), r, strings.Join(skips[r], ",")))
+	}
+	line := strings.Join(parts, "; ")
+	if !e.changed(logMutualSkips, line) {
+		return
+	}
+	if line == "" {
+		line = "none (every pair probed again)"
+	}
+	e.logf("hostping: mutual pairs skipped %s", line)
 }
 
 // markCrossRail sets CrossRail on every measurement whose RNICs sit on
