@@ -121,6 +121,9 @@ typedef struct hostping_mutual_req {
 
 typedef struct hostping_mutual_res {
     int32_t rc;
+    /* With HOSTPING_OK, what ended an RC burst before its last round trip;
+     * empty when every one was run. sent counts the round trips not run when
+     * the path failed, and leaves them out after a failure of this host. */
     char err[HOSTPING_ERR_LEN];
     uint64_t rtt_ns_p50;
     uint64_t rtt_ns_p99;

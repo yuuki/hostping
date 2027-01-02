@@ -32,6 +32,9 @@ pub const MutualResult = struct {
     recvd: u32,
     connected: i32,
     reliable: i32,
+    /// What ended the burst before its last round trip (its reason is in
+    /// lastQpDetail); null when every one was run.
+    stop: ?anyerror = null,
 };
 
 /// Size of each registered mutual-probe buffer; the largest SEND payload.

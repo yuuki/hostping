@@ -15,6 +15,19 @@ becomes the notes of its GitHub Release (see
   and of the synchronization of a collective round. `make test-quint` checks
   them, and the Go tests replay executions of the first two against the daemon
   loop.
+- A `mutual` entry of the report has an `error` field: why a live pair could
+  not be connected, or what ended the RC mutual probe's burst early, for example
+  `Wc: src send: transport retry counter exceeded (12)` (#96).
+- The log names the RNIC pairs whose mutual probe failed on the host itself and
+  the reason, once per change. They were left out of the report silently (#96).
+
+### Changed
+
+- A local completion error of the RC mutual probe, such as a protection error,
+  or a failed verbs call no longer counts as lost probes. It could lead to a
+  false `rnic_connectivity_failure`. Such a pair keeps the round trips measured
+  before the error, or is left out of the report when none was answered. Its
+  `hostping.mutual.*` gauges then keep their last values (#96).
 
 ### Fixed
 
@@ -26,6 +39,11 @@ becomes the notes of its GitHub Release (see
   now have more than one `previous uncorrectable window (…)`. As before, a
   passive report that cannot be written is not retried, and a restart forgets
   the errors that are still owed a report.
+- The RC mutual probe no longer counts a completion that arrives after its
+  probe timed out as a later probe's, which gave an RTT that was too short. It
+  ends a burst at the first completion error instead of waiting out every
+  remaining `--mutual-timeout` (up to 32 s per pair at the defaults), and it
+  destroys its QPs before it releases their buffers (#96).
 
 ## [0.4.0] - 2027-01-01
 

@@ -27,7 +27,7 @@ metrics-verb-durations | true | export hostping.verb.duration (2-3 series per RN
 metrics-web-config |  | Prometheus exporter-toolkit web config file enabling TLS and/or basic auth on the --metrics listener (empty: plain HTTP)
 mutual-infiniband | false | include InfiniBand-link-layer RNICs in the mutual probe, paired by subnet prefix (off by default: separate fabrics sharing the default prefix fe80::/64 would pair and time out)
 mutual-interval | 0s | daemon: every RNIC probes one random peer this often (opt-in, 0 = off: pairs are probed in a burst per engine run; ToN'24 recommends 100ms)
-mutual-iters | 64 | round trips per mutual probe burst (a pair that does not answer costs this many --mutual-timeout)
+mutual-iters | 64 | round trips per mutual probe burst (a pair that does not answer costs up to this many --mutual-timeout)
 mutual-msg | 1 | mutual-probe UD SEND payload in bytes, 1 to 4096 and at most the port MTU
 mutual-scope | rail | RNIC pairs the mutual probe measures: rail (only RNICs sharing an IPv4 subnet or GID rail) or host (every RNIC, across rails too; only meaningful when the rails route to each other)
 mutual-timeout | 500ms | wait for one mutual probe's reply before it counts as a timeout (ToN'24: 500ms)

@@ -210,7 +210,12 @@ func callMutual(src, dst model.RNIC, req C.hostping_mutual_req) (model.MutualMea
 		// reach each other" measurement. Setup failures (missing device, no
 		// GID, allocation) become errors so the engine can skip the pair.
 		if connectivityRC(int(rc)) && res.connected == 0 {
-			return model.MutualMeasurement{Src: src.ID, Dst: dst.ID, Connected: false, LossRatio: 1, Reliable: res.reliable != 0}, nil
+			m := model.MutualMeasurement{Src: src.ID, Dst: dst.ID, Connected: false, LossRatio: 1, Reliable: res.reliable != 0}
+			if m.Reliable {
+				// Not the simulator's: its failure is injected.
+				m.Error = C.GoString(&res.err[0])
+			}
+			return m, nil
 		}
 		return model.MutualMeasurement{}, mapProbeErr(int(rc), C.GoString(&res.err[0]))
 	}
@@ -224,6 +229,7 @@ func callMutual(src, dst model.RNIC, req C.hostping_mutual_req) (model.MutualMea
 		Sent:      uint32(res.sent),
 		Recv:      uint32(res.recvd),
 		Reliable:  res.reliable != 0,
+		Error:     C.GoString(&res.err[0]),
 	}, nil
 }
 

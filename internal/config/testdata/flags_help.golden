@@ -57,7 +57,7 @@
   -mutual-interval duration
     	daemon: every RNIC probes one random peer this often (opt-in, 0 = off: pairs are probed in a burst per engine run; ToN'24 recommends 100ms)
   -mutual-iters value
-    	round trips per mutual probe burst (a pair that does not answer costs this many --mutual-timeout) (default 64)
+    	round trips per mutual probe burst (a pair that does not answer costs up to this many --mutual-timeout) (default 64)
   -mutual-msg value
     	mutual-probe UD SEND payload in bytes, 1 to 4096 and at most the port MTU (default 1)
   -mutual-scope value

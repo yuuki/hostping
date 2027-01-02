@@ -43,7 +43,7 @@ test "connectivity class is the handshake, completion and timeout failures" {
 }
 
 test "setup failures are not connectivity class" {
-    const setup = [_]anyerror{ error.NoDevice, error.Gid, error.Device, error.QueryPort, error.QueryGid, error.Port, error.Pd, error.Cq, error.Qp, error.Mr, error.Init, error.Alloc, error.Numa, error.NoGDR, error.Clock, error.NoLid, error.PortDown };
+    const setup = [_]anyerror{ error.NoDevice, error.Gid, error.Device, error.QueryPort, error.QueryGid, error.Port, error.Pd, error.Cq, error.Qp, error.Mr, error.Init, error.Alloc, error.Numa, error.NoGDR, error.Clock, error.NoLid, error.PortDown, error.LocalWc, error.LocalPost, error.LocalPoll };
     for (setup) |e| {
         try std.testing.expect(!isConnectivity(e));
         const rc = verbsRC(e);
@@ -56,6 +56,7 @@ test "verbsRC keeps the documented codes" {
         .{ error.NoDevice, 2 },
         .{ error.Pd, 3 },
         .{ error.SomethingNew, 3 },
+        .{ error.LocalWc, 3 },
         .{ error.Timeout, 4 },
         .{ error.Rtr, 5 },
         .{ error.Rts, 5 },
