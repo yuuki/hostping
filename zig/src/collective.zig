@@ -4,91 +4,128 @@ const std = @import("std");
 
 pub const max_streams = 64;
 
+/// What the threads of a round share, and how they start and wait.
+/// round_trace.zig has another one, which writes down each access.
+const Threads = struct {
+    const Value = std.atomic.Value;
+    const Thread = std.Thread;
+
+    fn spawn(comptime function: anytype, args: anytype) !Thread {
+        return Thread.spawn(.{}, function, args);
+    }
+    fn join(thread: Thread) void {
+        thread.join();
+    }
+    fn yield() void {
+        Thread.yield() catch {};
+    }
+};
+
 // Single writer per cache line. Other workers only sample the counters
 // between blocks, outside the timed WRITEs.
-pub const Progress = struct {
-    count: std.atomic.Value(usize) align(64) = .init(0),
+pub const Progress = ProgressIn(Threads);
 
-    pub fn completed(self: *Progress) void {
-        self.count.store(self.count.load(.monotonic) +% 1, .release);
-    }
-};
+fn ProgressIn(comptime Env: type) type {
+    return struct {
+        count: Env.Value(usize) align(64) = .init(0),
 
-const Group = struct {
-    ready: std.atomic.Value(usize) = .init(0),
-    primed: std.atomic.Value(usize) = .init(0),
-    done: std.atomic.Value(usize) = .init(0),
-    failed: std.atomic.Value(bool) = .init(false),
-    progress: [max_streams]Progress = @splat(.{}),
-    count: usize,
-
-    fn worker(self: *Group, index: usize, stream: anytype) void {
-        self.drive(index, stream) catch |err| {
-            stream.fail(err);
-            self.failed.store(true, .release);
-        };
-    }
-
-    fn rendezvous(self: *Group, counter: *std.atomic.Value(usize)) bool {
-        _ = counter.fetchAdd(1, .acq_rel);
-        while (counter.load(.acquire) != self.count) {
-            if (self.failed.load(.acquire)) return false;
-            std.Thread.yield() catch {};
+        pub fn completed(self: *@This()) void {
+            self.count.store(self.count.load(.monotonic) +% 1, .release);
         }
-        return !self.failed.load(.acquire);
-    }
+    };
+}
 
-    fn drive(self: *Group, index: usize, stream: anytype) !void {
-        stream.warm();
-        if (!self.rendezvous(&self.ready)) return;
-        const mine = &self.progress[index];
-        // Force first use (including any lazy setup) on every path
-        // before taking a single sample.
-        stream.start = try stream.now();
-        try stream.pair(null, mine);
-        if (!self.rendezvous(&self.primed)) return;
-        stream.start = try stream.now();
+const Group = GroupIn(Threads);
 
-        // A poller can be descheduled just after recording its start, or
-        // halfway through. Require completed WRITEs from each peer during
-        // every block. Use up to eight evenly sized blocks; for a short
-        // run keep at least 16 pairs together when possible.
-        const blocks = @min(8, @max(1, stream.iters / 16));
-        var before: [max_streams]usize = undefined;
-        var i: usize = 0;
-        for (0..blocks) |block| {
-            for (self.progress[0..self.count], 0..) |*p, j| before[j] = p.count.load(.acquire);
-            const end = (block + 1) * stream.iters / blocks;
-            while (i < end) : (i += 1) {
-                if (self.failed.load(.acquire)) return;
-                try stream.pair(i, mine);
-            }
-            for (self.progress[0..self.count], 0..) |*p, j| {
-                if (j != index and p.count.load(.acquire) == before[j]) return error.InsufficientOverlap;
-            }
+/// The threads of a round. specs/Hostping/CollectiveRound has a model of `run`, `drive` and
+/// `rendezvous`, with proofs: change it with them.
+pub fn GroupIn(comptime Env: type) type {
+    return struct {
+        ready: Env.Value(usize) = .init(0),
+        primed: Env.Value(usize) = .init(0),
+        done: Env.Value(usize) = .init(0),
+        failed: Env.Value(bool) = .init(false),
+        progress: [max_streams]ProgressIn(Env) = @splat(.{}),
+        count: usize,
+
+        const Self = @This();
+
+        fn worker(self: *Self, index: usize, stream: anytype) void {
+            self.drive(index, stream) catch |err| {
+                stream.fail(err);
+                self.failed.store(true, .release);
+            };
         }
-        stream.end = try stream.now();
-        _ = self.done.fetchAdd(1, .acq_rel);
-        // Keep offering the same load through the slowest sampling window.
-        while (self.done.load(.acquire) != self.count and !self.failed.load(.acquire)) {
+
+        fn rendezvous(self: *Self, counter: *Env.Value(usize)) bool {
+            _ = counter.fetchAdd(1, .acq_rel);
+            while (counter.load(.acquire) != self.count) {
+                if (self.failed.load(.acquire)) return false;
+                Env.yield();
+            }
+            return !self.failed.load(.acquire);
+        }
+
+        fn drive(self: *Self, index: usize, stream: anytype) !void {
+            stream.warm();
+            if (!self.rendezvous(&self.ready)) return;
+            const mine = &self.progress[index];
+            // Force first use (including any lazy setup) on every path
+            // before taking a single sample.
+            stream.start = try stream.now();
             try stream.pair(null, mine);
+            if (!self.rendezvous(&self.primed)) return;
+            stream.start = try stream.now();
+
+            // A poller can be descheduled just after recording its start, or
+            // halfway through. Require completed WRITEs from each peer during
+            // every block. Use up to eight evenly sized blocks; for a short
+            // run keep at least 16 pairs together when possible.
+            const blocks = blocksOf(stream.iters);
+            var before: [max_streams]usize = undefined;
+            var i: usize = 0;
+            for (0..blocks) |block| {
+                for (self.progress[0..self.count], 0..) |*p, j| before[j] = p.count.load(.acquire);
+                const end = (block + 1) * stream.iters / blocks;
+                while (i < end) : (i += 1) {
+                    if (self.failed.load(.acquire)) return;
+                    try stream.pair(i, mine);
+                }
+                for (self.progress[0..self.count], 0..) |*p, j| {
+                    if (j != index and p.count.load(.acquire) == before[j]) return error.InsufficientOverlap;
+                }
+            }
+            stream.end = try stream.now();
+            _ = self.done.fetchAdd(1, .acq_rel);
+            // Keep offering the same load through the slowest sampling window.
+            while (self.done.load(.acquire) != self.count and !self.failed.load(.acquire)) {
+                try stream.pair(null, mine);
+            }
         }
-    }
-};
+
+        pub fn run(self: *Self, streams: anytype) !void {
+            var threads: [max_streams]Env.Thread = undefined;
+            for (streams, 0..) |*s, i| {
+                threads[i] = Env.spawn(worker, .{ self, i, s }) catch |err| {
+                    self.failed.store(true, .release);
+                    for (threads[0..i]) |t| Env.join(t);
+                    return err;
+                };
+            }
+            for (threads[0..streams.len]) |t| Env.join(t);
+            if (self.failed.load(.acquire)) return error.StreamFailed;
+        }
+    };
+}
+
+pub fn blocksOf(iters: usize) usize {
+    return @min(8, @max(1, iters / 16));
+}
 
 pub fn run(streams: anytype) !void {
     if (streams.len < 2 or streams.len > max_streams) return error.StreamCount;
     var group: Group = .{ .count = streams.len };
-    var threads: [max_streams]std.Thread = undefined;
-    for (streams, 0..) |*s, i| {
-        threads[i] = std.Thread.spawn(.{}, Group.worker, .{ &group, i, s }) catch |err| {
-            group.failed.store(true, .release);
-            for (threads[0..i]) |t| t.join();
-            return err;
-        };
-    }
-    for (threads[0..streams.len]) |t| t.join();
-    if (group.failed.load(.acquire)) return error.StreamFailed;
+    try group.run(streams);
 
     var latest: u64 = 0;
     for (streams) |s| latest = @max(latest, s.start);
