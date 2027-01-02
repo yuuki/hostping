@@ -195,16 +195,27 @@ func TestNewProberSimRejectsPathWithoutBandwidth(t *testing.T) {
 	if _, _, err := NewProber(cfg, g); err != nil {
 		t.Fatalf("every link has a capacity: %v", err)
 	}
-	for i := range g.Links {
-		if g.Links[i].ID == "pcie.gpu3" {
-			g.Links[i].CapacityBPS = 0
+	p, ok := g.Path("rnic0", "gpu3")
+	if !ok {
+		t.Fatal("no path rnic0 -> gpu3")
+	}
+	// One link of known capacity is enough, so the path is rejected only once
+	// the last one is unknown.
+	for n, id := range p.LinkIDs {
+		if _, _, err := NewProber(cfg, g); err != nil {
+			t.Fatalf("%d of %d links have a capacity: %v", len(p.LinkIDs)-n, len(p.LinkIDs), err)
+		}
+		for i := range g.Links {
+			if g.Links[i].ID == id {
+				g.Links[i].CapacityBPS = 0
+			}
 		}
 	}
 	// acs caps the GPU paths, and so would hide the missing capacity.
 	for _, fault := range []string{"", "acs"} {
 		cfg.SimFault = fault
 		_, _, err := NewProber(cfg, g)
-		if err == nil || !strings.Contains(err.Error(), "--sim: path rnic0 -> gpu3 has no bandwidth") {
+		if err == nil || !strings.Contains(err.Error(), "--sim: path rnic0 -> gpu3 has no bandwidth to simulate: set line_rate_bps of RNIC rnic0, or capacity_bps of a link of the path") {
 			t.Fatalf("fault %q: err = %v, want the path without bandwidth", fault, err)
 		}
 	}

@@ -2139,7 +2139,7 @@ host, because they join packages and not NUMA nodes. The package mesh
 
 `--sim` replaces discovery and the probes with the Fig.2 host of NSDI'23 and the paper's Eq. 1, and `--fault` injects the failures the papers describe. It needs no RNIC and also runs on macOS.
 
-The mutual probe of the simulation runs `--mutual-iters` round trips. It loses the injected share of them, rounded down to whole probes: `drops` loses 5%, so 3 of 64 and none of fewer than 20. The scheduled mutual probe (`--mutual-interval`) loses each probe with that probability instead. With `--topology-file`, a path must have a bandwidth: `--sim` rejects a file in which a path crosses a link without `capacity_bps` and its RNIC has no `line_rate_bps`.
+The mutual probe of the simulation runs `--mutual-iters` round trips. It loses the injected share of them, rounded down to whole probes: `drops` loses 5%, so 3 of 64 and none of fewer than 20. The scheduled mutual probe (`--mutual-interval`) loses each probe with that probability instead. With `--topology-file`, a link without `capacity_bps` has an unknown capacity and does not limit a path: the slowest of the other links does, and the RNIC's `line_rate_bps`. A path must have a bandwidth: `--sim` rejects a file in which no link of a path has a `capacity_bps` and its RNIC has no `line_rate_bps`.
 
 ```bash
 # Healthy Fig.2 host

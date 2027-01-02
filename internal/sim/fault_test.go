@@ -2,6 +2,7 @@ package sim_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -53,6 +54,50 @@ func TestFastRootPortPairFault(t *testing.T) {
 		if err := sim.New(g).ApplyFault(bad); err == nil {
 			t.Errorf("ApplyFault(%q) accepted", bad)
 		}
+	}
+}
+
+// A link of unknown capacity (0) says nothing about the other links of its
+// path: a slow one reads the same whether it comes before or after it. Only a
+// path on which every link is unknown reads at the RNIC's line rate.
+func TestPathBWSkipsUnknownCapacity(t *testing.T) {
+	const rnic, endpoint, slowBW = "rnic0", "gpu0", 67_000_000_000
+	// world is Fig. 2 with the given links of unknown capacity.
+	world := func(unknown ...string) (*sim.World, model.Path) {
+		g := topology.Fig2()
+		for i := range g.Links {
+			if slices.Contains(unknown, g.Links[i].ID) {
+				g.Links[i].CapacityBPS = 0
+			}
+		}
+		p, ok := g.Path(rnic, endpoint)
+		if !ok {
+			t.Fatalf("no path %s -> %s", rnic, endpoint)
+		}
+		return sim.New(g), p
+	}
+	_, path := world()
+	if len(path.LinkIDs) < 3 {
+		t.Fatalf("path %v is too short to have links on both sides of another", path.LinkIDs)
+	}
+	for i, slow := range path.LinkIDs {
+		for j, unknown := range path.LinkIDs {
+			if i == j {
+				continue
+			}
+			w, p := world(unknown)
+			w.LinkBW[slow] = slowBW
+			if got := w.PathBW(p); got != slowBW {
+				t.Errorf("slow %s, unknown %s: %d, want %d", slow, unknown, got, uint64(slowBW))
+			}
+		}
+	}
+
+	w, p := world(path.LinkIDs...)
+	w.Bases = nil // the level's baseline is below the line rate
+	n, _ := w.Graph.RNIC(rnic)
+	if got := w.PathBW(p); n.LineRate == 0 || got != n.LineRate {
+		t.Errorf("every link unknown: %d, want the line rate %d", got, n.LineRate)
 	}
 }
 
