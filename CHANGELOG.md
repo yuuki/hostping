@@ -10,11 +10,12 @@ becomes the notes of its GitHub Release (see
 
 ### Added
 
-- Formal models in [specs/](specs/README.md), in Quint, of the two reports of
+- Formal models in [specs/](specs/README.md), in Lean 4, of the two reports of
   an uncorrectable PCIe error, of the streaks across idle runs and restarts,
-  and of the synchronization of a collective round. `make test-quint` checks
-  them, and the Go tests replay executions of the first two against the daemon
-  loop.
+  and of the synchronization of a collective round. Their properties are proved
+  for any number of errors and any size of a round, and `make check-proofs` has
+  the proofs checked again. `make test-traces` replays executions of the daemon
+  loop and of the collective round on the models.
 - A `mutual` entry of the report has an `error` field: why a live pair could
   not be connected, or what ended the RC mutual probe's burst early, for example
   `Wc: src send: transport retry counter exceeded (12)` (#96).

@@ -14,8 +14,6 @@ core
 coverage.out
 /dist/
 bench.txt
-# Quint toolchain and model checker output (make test-quint)
+# Lean build output (make test-lean) and new executions (make test-traces)
+/specs/.lake/
 /.cache/
-/specs/node_modules/
-/specs/_apalache-out/
-__pycache__/

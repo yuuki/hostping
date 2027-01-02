@@ -12,19 +12,12 @@ FUZZTIME                ?= 30s
 # Extra go test flags for each fuzz target, e.g. FUZZFLAGS=-parallel=2.
 FUZZFLAGS               ?=
 BENCH_COUNT             ?= 6
-# The model checkers of make test-quint. Quint itself is pinned by
-# specs/package-lock.json. The Apalache release also contains the TLC that
-# Quint runs; its digest is checked before use.
-APALACHE_VERSION        ?= 0.62.4
-APALACHE_SHA256         ?= 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
-QUINT_HOME              ?= $(CURDIR)/.cache/quint
-# Checks that run at the same time, and a text that selects some of them.
-QUINT_JOBS              ?= 2
-QUINT_ONLY              ?=
-# Executions that make test-mbt samples of each model, and their steps.
-# QUINT_SEED=<seed> repeats a run; the test logs the seed.
-MBT_TRACES              ?= 1000
-MBT_STEPS               ?= 40
+# New executions of each model that make test-traces records and replays, and
+# where the numbers start. TRACE_SEED=<seed> repeats a run; the log has the seed.
+TRACES                  ?= 1000
+TRACE_SEED              ?= $(shell date +%s)
+TRACE_SEED              := $(TRACE_SEED)
+LAKE                    ?= lake
 
 # go run builds a tool with the toolchain its own go.mod names, which can be
 # older than this module's and then refuses to load it: build the tools with
@@ -104,7 +97,7 @@ DOCKER_RUN = $(DOCKER) run --rm --platform $(DOCKER_PLATFORM) \
 	-w /src \
 	$(IMAGE)
 
-.PHONY: all zig test test-race test-fuzz test-scripts test-quint test-mbt update-mbt-traces bench check lint fmt lint-actions lock-actions vuln bin bin-linux-amd64 package dist release check-glibc tidy complexity setup docker-image docker-test docker-bin docker-bin-amd64 docker-dist docker-setup docker-shell
+.PHONY: all zig test test-race test-fuzz test-lean check-proofs test-traces update-traces bench check lint fmt lint-actions lock-actions vuln bin bin-linux-amd64 package dist release check-glibc tidy complexity setup docker-image docker-test docker-bin docker-bin-amd64 docker-dist docker-setup docker-shell
 
 all: test bin
 
@@ -168,41 +161,46 @@ test-fuzz:
 		done; \
 	done
 
-# The tests of scripts/quint (Python standard library only).
-test-scripts:
-	python3 -m unittest discover -s scripts/quint -p 'test_*.py'
+# The formal models in specs/ (specs/README.md): builds every proof, explores
+# small instances and replays the committed executions. Needs elan, which gets
+# the Lean version of specs/lean-toolchain. Not part of make check, which
+# compares the committed executions with what the Go and Zig code does.
+MODELS = specs/.lake/build/bin/models
 
-QUINT_CHECK = python3 scripts/quint/check.py specs/checks.json --quint-home "$(QUINT_HOME)" \
-	--apalache-version $(APALACHE_VERSION) --apalache-sha256 $(APALACHE_SHA256)
-WITH_QUINT = PATH="$(CURDIR)/specs/node_modules/.bin:$$PATH" QUINT_HOME="$(QUINT_HOME)"
-MBT_SAMPLES = $(CURDIR)/.cache/mbt-samples
-# The models whose executions are replayed.
-MBT_MODELS = passive_events idle_run
+$(MODELS): .FORCE
+	cd specs && $(LAKE) build
 
-# Model checking of the formal models in specs/ (specs/README.md): every check
-# of specs/checks.json must end as it says there. Needs Node.js 20, Java 21 and
-# Python 3.12, no RDMA hardware. Not part of make check, which replays the
-# committed executions of the models as ordinary Go tests.
-test-quint:
-	$(QUINT_CHECK) --jobs $(QUINT_JOBS) --only "$(QUINT_ONLY)"
+.PHONY: .FORCE
 
-# Model-based tests: sample fresh executions of the models and replay them
-# against the daemon loop.
-test-mbt: zig
-	$(QUINT_CHECK) --install-only
-	$(WITH_QUINT) HOSTPING_MBT_TRACES=$(MBT_TRACES) HOSTPING_MBT_STEPS=$(MBT_STEPS) \
-		$(GO) test -count=1 -v -timeout 30m -run '^Test.*(Traces|Model)$$' ./internal/agent
+test-lean: $(MODELS)
+	$(MODELS) explore
+	$(MODELS) replay $(addprefix specs/traces/,$(addsuffix .ndjson,passive_events idle_run collective_round))
+	$(MODELS) reject specs/traces/rejected.ndjson
 
-# Choose the committed executions anew after a change of a model.
-update-mbt-traces: zig
-	$(QUINT_CHECK) --install-only
-	@set -e; for m in $(MBT_MODELS); do \
-		out="$(MBT_SAMPLES)/$$m/replayed"; rm -rf "$$out"; mkdir -p "$$out"; \
-		$(WITH_QUINT) quint run --mbt --main replayed --step sampleStep --seed 1 \
-			--max-samples 300 --n-traces 300 --max-steps 40 --verbosity 0 \
-			--out-itf "$$out/trace_{seq}.itf.json" "specs/$$m.qnt"; \
-	done
-	HOSTPING_MBT_UPDATE="$(MBT_SAMPLES)" $(GO) test -count=1 -run '^TestUpdate.*Traces$$' ./internal/agent
+# A second check of the proofs, apart from the compiler of Lean: its kernel reads
+# them again and accepts only the three standard axioms. The sandbox is for
+# projects from elsewhere. The search finds what would let the replay run other
+# code than the theorems are about, which no axiom shows.
+check-proofs:
+	! grep -rnwE 'sorry|admit|axiom|native_decide|implemented_by|extern|csimp|unsafe|opaque' specs/Hostping specs/Main.lean
+	cd specs && $(LAKE) check --inadvisably-no-sandbox
+
+# Record new executions of the daemon loop and of the collective round, and
+# replay them on the models.
+TRACE_DIR = $(CURDIR)/.cache/traces
+test-traces: zig $(MODELS)
+	rm -rf "$(TRACE_DIR)" && mkdir -p "$(TRACE_DIR)"
+	@echo "TRACE_SEED=$(TRACE_SEED)"
+	HOSTPING_TRACE_DIR="$(TRACE_DIR)" HOSTPING_TRACES=$(TRACES) HOSTPING_TRACE_SEED=$(TRACE_SEED) \
+		$(GO) test -count=1 -timeout 30m -run 'FreshTraces$$' ./internal/agent
+	cd zig && $(ZIG) build rounds -- $(TRACES) $(TRACE_SEED) > "$(TRACE_DIR)/collective_round.ndjson"
+	$(MODELS) replay "$(TRACE_DIR)"/*.ndjson
+
+# Record the committed executions anew after a change of behaviour that is meant.
+update-traces: zig
+	$(GO) test -count=1 -run 'Traces$$' ./internal/agent -update
+	mkdir -p .cache
+	cd zig && $(ZIG) build rounds > "$(TRACE_DIR).tmp" && mv "$(TRACE_DIR).tmp" ../specs/traces/collective_round.ndjson
 
 # Benchmarks in benchstat format, also written to bench.txt.
 bench: zig
@@ -210,7 +208,7 @@ bench: zig
 
 # The local pre-PR gate: what the required CI jobs check, without root, RDMA
 # hardware or Docker.
-check: lint lint-actions test-scripts test-race
+check: lint lint-actions test-race
 
 # golangci-lint (linters and gofmt, .golangci.yml), go vet, go.mod tidiness
 # and zig fmt. The probe library is built first: cgo links internal/zigprobe

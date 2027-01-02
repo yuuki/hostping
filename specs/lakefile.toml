@@ -1,0 +1,15 @@
+name = "hostping-specs"
+defaultTargets = ["Hostping", "models"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Hostping"
+globs = ["Hostping.+"]
+
+# Explores small instances and replays recorded executions.
+[[lean_exe]]
+name = "models"
+root = "Main"

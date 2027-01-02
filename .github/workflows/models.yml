@@ -1,22 +1,25 @@
 name: Models
 
-# The formal models in specs/ (specs/README.md). Every pull request replays their
-# committed executions as ordinary Go tests (CI); this workflow checks the
-# models themselves and samples new executions, when one of them, the tools
-# or the code they describe changes.
+# The formal models in specs/ (specs/README.md). The ordinary tests of every
+# pull request (CI) compare the committed executions with what the Go and Zig
+# code does now. This workflow checks the proofs, and replays those executions
+# and new ones on the models, when one of them or the code they describe
+# changes.
 on:
   pull_request:
     paths:
       - 'specs/**'
-      - 'scripts/quint/**'
-      - 'internal/mbttest/**'
+      - 'internal/tracetest/**'
       - 'internal/agent/**'
       - 'internal/monitor/**'
       - 'internal/state/**'
+      - 'zig/build.zig'
+      - 'zig/src/collective.zig'
+      - 'zig/src/round_trace.zig'
       - 'Makefile'
       - '.github/workflows/models.yml'
   workflow_dispatch:
-  # Weekly, for the executions that other runs did not sample.
+  # Weekly, for the executions that other runs did not record.
   schedule:
     - cron: '52 12 * * 1'
 
@@ -27,42 +30,35 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # elan installs the Lean version of specs/lean-toolchain.
+  ELAN_VERSION: v4.5.0
+  ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+
 jobs:
-  # Model-check every model in specs/ (make test-quint), each in a job of its
-  # own.
-  quint:
-    name: Quint (${{ matrix.model }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        model: [passive_events, idle_run, collective_round]
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      # Node.js and Java 21 come with the runner image; its default Java can
-      # be older, and the pinned Apalache release needs 21.
-      - name: make test-quint
-        env:
-          MODEL: ${{ matrix.model }}
-        run: |
-          export JAVA_HOME="${JAVA_HOME_21_X64:?no Java 21 on this runner image}"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          make test-quint QUINT_ONLY="$MODEL.qnt"
-
-  # Replay random executions of the models against the daemon loop.
-  # The log has the seed; QUINT_SEED=<seed> make test-mbt repeats the run.
-  mbt:
-    name: Model-based tests
+  # Build every proof, explore the small instances, replay the committed
+  # executions, then record and replay new ones. The log has TRACE_SEED;
+  # make test-traces TRACE_SEED=<seed> repeats the run.
+  replay:
+    name: Proofs and traces
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install elan
+        run: &install-elan |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/elan.tar.gz" \
+            "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$ELAN_SHA256  $RUNNER_TEMP/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: make test-lean
+        run: make test-lean
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -78,6 +74,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libibverbs-dev
 
-      # Node.js, for Quint, comes with the runner image.
-      - name: make test-mbt
-        run: make test-mbt
+      - name: make test-traces
+        run: make test-traces
+
+  # The kernel of Lean reads every proof again and allows only the standard
+  # axioms.
+  proofs:
+    name: Kernel and axioms
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install elan
+        run: *install-elan
+
+      - name: make check-proofs
+        run: make check-proofs

@@ -98,8 +98,26 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     test_mod.addImport("hostping_h", hostping_h);
+    test_mod.addAnonymousImport("collective_round.ndjson", .{
+        .root_source_file = b.path("../specs/traces/collective_round.ndjson"),
+    });
     const tests = b.addTest(.{ .root_module = test_mod, .use_llvm = use_llvm });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run Zig unit tests");
     test_step.dependOn(&run_tests.step);
+
+    // Rounds of the collective stress for the formal model in ../specs, on
+    // standard output: zig build rounds [-- <number> <seed>].
+    const rounds = b.addExecutable(.{
+        .name = "round_trace",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/round_trace.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+        .use_llvm = use_llvm,
+    });
+    const run_rounds = b.addRunArtifact(rounds);
+    run_rounds.addPassthruArgs();
+    b.step("rounds", "Record rounds of the collective stress").dependOn(&run_rounds.step);
 }
