@@ -1,0 +1,16 @@
+{"model":"collective","streams":4,"iters":51}
+{"action":{"spawn":true},"state":{"ready":0,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":0,"write":true},"state":{"at":"at_ready","ready":1,"primed":0,"done":0,"failed":false}}
+{"action":{"spawn":true},"state":{"ready":1,"primed":0,"done":0,"failed":false}}
+{"action":{"spawn":true},"state":{"ready":1,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":1,"write":true},"state":{"at":"at_ready","ready":2,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":2,"write":true},"state":{"at":"at_ready","ready":3,"primed":0,"done":0,"failed":false}}
+{"action":{"spawn":true},"state":{"ready":3,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":3,"write":true},"state":{"at":"at_ready","ready":4,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":2,"write":true},"state":{"at":"priming","ready":4,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":3,"write":true},"state":{"at":"priming","ready":4,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":1,"write":true},"state":{"at":"priming","ready":4,"primed":0,"done":0,"failed":false}}
+{"action":{"stream":3,"write":true},"state":{"at":"at_primed","ready":4,"primed":1,"done":0,"failed":false}}
+{"action":{"stream":1,"write":true},"state":{"at":"at_primed","ready":4,"primed":2,"done":0,"failed":false}}
+{"action":{"stream":1,"write":true},"state":{"at":"snapshot","ready":4,"primed":2,"done":0,"failed":false}}
+{"end":{"valid":true}}

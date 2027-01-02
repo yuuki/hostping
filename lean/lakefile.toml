@@ -1,0 +1,35 @@
+# No dependency outside the Lean toolchain: nothing to download, and the whole
+# package builds in a few minutes.
+name = "hostping"
+version = "0.1.0"
+moreLeanArgs = ["-DwarningAsError=true"]
+defaultTargets = ["Hostping"]
+
+[leanOptions]
+autoImplicit = false
+linter.missingDocs = true
+
+# Models, properties, proofs and tests.
+[[lean_lib]]
+name = "Hostping"
+
+# What the replay knows of the traces. Apart from the models, because it needs
+# the JSON library of Lean, which the proofs do not.
+[[lean_lib]]
+name = "Replay"
+defaultFacets = []
+
+# Replays the traces of the Go and Zig tests through the models.
+[[lean_exe]]
+name = "replay"
+root = "Main.Replay"
+
+# Explores small instances exhaustively.
+[[lean_exe]]
+name = "explore"
+root = "Main.Explore"
+
+# Prints state graphs for scripts/lean/parity.py. Goes away with Quint.
+[[lean_exe]]
+name = "parity"
+root = "Main.Parity"

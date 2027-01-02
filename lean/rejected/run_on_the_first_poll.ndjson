@@ -1,0 +1,4 @@
+{"model":"passive","every":4,"hold_limit":2,"reports":2}
+{"state":{"written":[],"track":{"win":0,"reports":0,"ended":false,"previous":[]},"held":{"held":false,"win":0,"rate":false,"age":0},"since_event":4,"since_rate":4}}
+{"action":{"sample":"unchanged","rate":false,"poll":"host_idle","alarm":true,"starts":true},"state":{"written":[],"track":{"win":0,"reports":0,"ended":false,"previous":[]},"held":{"held":false,"win":0,"rate":false,"age":0},"since_event":4,"since_rate":4}}
+{"end":{}}

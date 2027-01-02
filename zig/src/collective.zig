@@ -14,7 +14,23 @@ pub const Progress = struct {
     }
 };
 
-const Group = struct {
+/// Where a stream is between two of its steps. lean/Hostping/Collective has the
+/// same places.
+pub const At = enum { at_ready, priming, at_primed, snapshot, sampling, writing, checking, tail, tail_writing, failing, exited };
+
+/// The hooks of collective_trace.zig, which records rounds for the model. Any
+/// other stream type has no `Hooks`, and then none of the calls below exists.
+fn Hooks(comptime Stream: type) type {
+    return if (@hasDecl(Stream, "Hooks")) Stream.Hooks else struct {
+        const spawn = std.Thread.spawn;
+        inline fn step(_: *Stream, _: *const Group, _: At) void {}
+        inline fn wait(_: *Stream) void {}
+        inline fn enter(_: *Stream) void {}
+        inline fn spawned(_: []Stream, _: *const Group, _: bool) void {}
+    };
+}
+
+pub const Group = struct {
     ready: std.atomic.Value(usize) = .init(0),
     primed: std.atomic.Value(usize) = .init(0),
     done: std.atomic.Value(usize) = .init(0),
@@ -23,30 +39,40 @@ const Group = struct {
     count: usize,
 
     fn worker(self: *Group, index: usize, stream: anytype) void {
+        const hooks = Hooks(std.meta.Child(@TypeOf(stream)));
+        hooks.enter(stream);
         self.drive(index, stream) catch |err| {
+            hooks.step(stream, self, .failing);
             stream.fail(err);
             self.failed.store(true, .release);
         };
+        hooks.step(stream, self, .exited);
     }
 
-    fn rendezvous(self: *Group, counter: *std.atomic.Value(usize)) bool {
+    fn rendezvous(self: *Group, counter: *std.atomic.Value(usize), stream: anytype, at: At) bool {
+        const hooks = Hooks(std.meta.Child(@TypeOf(stream)));
         _ = counter.fetchAdd(1, .acq_rel);
+        hooks.step(stream, self, at);
         while (counter.load(.acquire) != self.count) {
             if (self.failed.load(.acquire)) return false;
             std.Thread.yield() catch {};
+            hooks.wait(stream);
         }
         return !self.failed.load(.acquire);
     }
 
     fn drive(self: *Group, index: usize, stream: anytype) !void {
+        const hooks = Hooks(std.meta.Child(@TypeOf(stream)));
         stream.warm();
-        if (!self.rendezvous(&self.ready)) return;
+        if (!self.rendezvous(&self.ready, stream, .at_ready)) return;
+        hooks.step(stream, self, .priming);
         const mine = &self.progress[index];
         // Force first use (including any lazy setup) on every path
         // before taking a single sample.
         stream.start = try stream.now();
         try stream.pair(null, mine);
-        if (!self.rendezvous(&self.primed)) return;
+        if (!self.rendezvous(&self.primed, stream, .at_primed)) return;
+        hooks.step(stream, self, .snapshot);
         stream.start = try stream.now();
 
         // A poller can be descheduled just after recording its start, or
@@ -58,20 +84,27 @@ const Group = struct {
         var i: usize = 0;
         for (0..blocks) |block| {
             for (self.progress[0..self.count], 0..) |*p, j| before[j] = p.count.load(.acquire);
+            hooks.step(stream, self, .sampling);
             const end = (block + 1) * stream.iters / blocks;
             while (i < end) : (i += 1) {
                 if (self.failed.load(.acquire)) return;
+                hooks.step(stream, self, .writing);
                 try stream.pair(i, mine);
+                hooks.step(stream, self, if (i + 1 < end) .sampling else .checking);
             }
             for (self.progress[0..self.count], 0..) |*p, j| {
                 if (j != index and p.count.load(.acquire) == before[j]) return error.InsufficientOverlap;
             }
+            if (block + 1 < blocks) hooks.step(stream, self, .snapshot);
         }
         stream.end = try stream.now();
         _ = self.done.fetchAdd(1, .acq_rel);
+        hooks.step(stream, self, .tail);
         // Keep offering the same load through the slowest sampling window.
         while (self.done.load(.acquire) != self.count and !self.failed.load(.acquire)) {
+            hooks.step(stream, self, .tail_writing);
             try stream.pair(null, mine);
+            hooks.step(stream, self, .tail);
         }
     }
 };
@@ -80,12 +113,15 @@ pub fn run(streams: anytype) !void {
     if (streams.len < 2 or streams.len > max_streams) return error.StreamCount;
     var group: Group = .{ .count = streams.len };
     var threads: [max_streams]std.Thread = undefined;
+    const hooks = Hooks(std.meta.Elem(@TypeOf(streams)));
     for (streams, 0..) |*s, i| {
-        threads[i] = std.Thread.spawn(.{}, Group.worker, .{ &group, i, s }) catch |err| {
+        threads[i] = hooks.spawn(.{}, Group.worker, .{ &group, i, s }) catch |err| {
             group.failed.store(true, .release);
+            hooks.spawned(streams, &group, false);
             for (threads[0..i]) |t| t.join();
             return err;
         };
+        hooks.spawned(streams, &group, true);
     }
     for (threads[0..streams.len]) |t| t.join();
     if (group.failed.load(.acquire)) return error.StreamFailed;

@@ -19,3 +19,5 @@ bench.txt
 /specs/node_modules/
 /specs/_apalache-out/
 __pycache__/
+# Lean build output
+/lean/.lake/

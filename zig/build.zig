@@ -102,4 +102,17 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run Zig unit tests");
     test_step.dependOn(&run_tests.step);
+
+    // Records rounds of the collective stress for the formal model
+    // (lean/README.md).
+    const trace_exe = b.addExecutable(.{
+        .name = "collective-trace",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/collective_trace.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+        .use_llvm = use_llvm,
+    });
+    b.step("collective-trace", "Build zig-out/bin/collective-trace").dependOn(&b.addInstallArtifact(trace_exe, .{}).step);
 }
