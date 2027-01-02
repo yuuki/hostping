@@ -59,8 +59,8 @@ becomes the notes of its GitHub Release (see
   destroys its QPs before it releases their buffers (#96).
 - `--sim` with a `--topology-file` finds a slow link also when another link of
   the path has no `capacity_bps`, such as the package mesh of a discovered
-  host. One such link hid the capacities of all the others, so the path read at
-  the RNIC's line rate and an injected fault was not found (#100).
+  host. One such link hid the capacities of all the others, so the path read as
+  healthy and an injected fault could be missed (#100).
 
 ## [0.4.0] - 2027-01-01
 

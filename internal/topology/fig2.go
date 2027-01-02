@@ -114,8 +114,8 @@ func Fig2SNC() Graph {
 	for i := 0; i < 4; i++ {
 		links = append(links, model.Link{ID: "mem." + strconv.Itoa(i), Kind: model.LinkKindMemory, Device: "mem" + strconv.Itoa(i), Socket: i / 2, CapacityBPS: memCap})
 	}
-	// A real host's mesh capacity is unknown; the simulator still needs a
-	// healthy bandwidth for it, so it gets the memory channel's.
+	// A real host's mesh capacity is unknown; this built-in topology
+	// gives it the memory channel's.
 	links = append(links,
 		model.Link{ID: "upi.0-1", Kind: model.LinkKindUPI, Device: "upi0", CapacityBPS: upiCap},
 		model.Link{ID: "mesh.0-1", Kind: model.LinkKindSNCMesh, Socket: 0, CapacityBPS: memCap, CapacityAssumed: true},

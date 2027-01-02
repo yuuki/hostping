@@ -58,8 +58,9 @@ func TestFastRootPortPairFault(t *testing.T) {
 }
 
 // A link of unknown capacity (0) says nothing about the other links of its
-// path: a slow one reads the same whether it comes before or after it. Only a
-// path on which every link is unknown reads at the RNIC's line rate.
+// path: a slow one reads the same whether it comes before or after it. A fault
+// on the unknown link itself still slows the path. Only a path on which every
+// link is unknown falls back to the RNIC's line rate.
 func TestPathBWSkipsUnknownCapacity(t *testing.T) {
 	const rnic, endpoint, slowBW = "rnic0", "gpu0", 67_000_000_000
 	// world is Fig. 2 with the given links of unknown capacity.
@@ -80,11 +81,8 @@ func TestPathBWSkipsUnknownCapacity(t *testing.T) {
 	if len(path.LinkIDs) < 3 {
 		t.Fatalf("path %v is too short to have links on both sides of another", path.LinkIDs)
 	}
-	for i, slow := range path.LinkIDs {
-		for j, unknown := range path.LinkIDs {
-			if i == j {
-				continue
-			}
+	for _, slow := range path.LinkIDs {
+		for _, unknown := range path.LinkIDs {
 			w, p := world(unknown)
 			w.LinkBW[slow] = slowBW
 			if got := w.PathBW(p); got != slowBW {
