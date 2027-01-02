@@ -9,6 +9,8 @@ import (
 	"github.com/yuuki/hostping/internal/model"
 )
 
+// A size that changes here on purpose needs a new hostping_abi_N name
+// (include/hostping.h).
 func TestLoopbackReqABISize(t *testing.T) {
 	// device[64]+endpoint[64]+6 ints/uints + gpu_bdf[64] + mem_warmup_ns
 	const want = 64 + 64 + 4 + 4 + 4 + 4 + 4 + 4 + 64 + 8

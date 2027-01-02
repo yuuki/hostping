@@ -196,11 +196,24 @@ func TestNewProberSimRejectsPathWithoutBandwidth(t *testing.T) {
 		t.Fatalf("every link has a capacity: %v", err)
 	}
 	for i := range g.Links {
-		g.Links[i].CapacityBPS = 0
+		if g.Links[i].ID == "pcie.gpu3" {
+			g.Links[i].CapacityBPS = 0
+		}
 	}
-	_, _, err := NewProber(cfg, g)
-	if err == nil || !strings.Contains(err.Error(), "--sim: path rnic0 -> ") {
-		t.Fatalf("err = %v, want the path without bandwidth", err)
+	// acs caps the GPU paths, and so would hide the missing capacity.
+	for _, fault := range []string{"", "acs"} {
+		cfg.SimFault = fault
+		_, _, err := NewProber(cfg, g)
+		if err == nil || !strings.Contains(err.Error(), "--sim: path rnic0 -> gpu3 has no bandwidth") {
+			t.Fatalf("fault %q: err = %v, want the path without bandwidth", fault, err)
+		}
+	}
+	for i := range g.RNICs {
+		g.RNICs[i].LineRate = 200_000_000_000
+	}
+	cfg.SimFault = ""
+	if _, _, err := NewProber(cfg, g); err != nil {
+		t.Fatalf("a line rate stands in for the capacity: %v", err)
 	}
 }
 

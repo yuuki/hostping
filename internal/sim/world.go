@@ -558,8 +558,11 @@ func (w *World) Mutual(src, dst string) model.MutualMeasurement {
 }
 
 // MutualBurst is the mutual probe src -> dst over iters round trips, of which
-// it loses the drop rate of the worse RNIC, rounded down to whole probes.
+// it loses LossRate, rounded down to whole probes. 0 iters is the default.
 func (w *World) MutualBurst(src, dst string, iters uint32) model.MutualMeasurement {
+	if iters == 0 {
+		iters = defaultMutualIters
+	}
 	m := model.MutualMeasurement{
 		Src: src, Dst: dst, Connected: true,
 		RTTnsP50: simMutualRTTnsP50, RTTnsP99: MutualP99FromP50(simMutualRTTnsP50),
@@ -570,11 +573,7 @@ func (w *World) MutualBurst(src, dst string, iters uint32) model.MutualMeasureme
 		// latency for it would be inventing a measurement that did not happen.
 		return model.MutualMeasurement{Src: src, Dst: dst, Connected: false, LossRatio: 1}
 	}
-	ppm := w.DropPPM[src]
-	if w.DropPPM[dst] > ppm {
-		ppm = w.DropPPM[dst]
-	}
-	if ppm > 0 {
+	if ppm := w.dropPPM(src, dst); ppm > 0 {
 		lost := uint32(uint64(m.Sent) * uint64(ppm) / 1_000_000) //nolint:gosec // G115: the simulated faults drop at most 25% (DropPPM <= 1e6), so lost <= Sent
 		if lost >= m.Sent {
 			lost = m.Sent
@@ -583,6 +582,16 @@ func (w *World) MutualBurst(src, dst string, iters uint32) model.MutualMeasureme
 		m.LossRatio = float64(lost) / float64(m.Sent)
 	}
 	return m
+}
+
+// dropPPM is the drop rate of the worse RNIC of a pair, per million probes.
+func (w *World) dropPPM(src, dst string) uint32 {
+	return max(w.DropPPM[src], w.DropPPM[dst])
+}
+
+// LossRate is the share of mutual probes src -> dst loses, in [0, 1].
+func (w *World) LossRate(src, dst string) float64 {
+	return float64(w.dropPPM(src, dst)) / 1_000_000
 }
 
 // P99FromP50 is the synthetic loopback tail. Eq.1 is deterministic, so there

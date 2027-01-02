@@ -149,6 +149,11 @@ int hostping_ud_send(hostping_ud_ep *const *eps, uint32_t n, uint32_t src, uint3
  * to block_ms, returning as soon as a reply is in. *nout is the reply count. */
 int hostping_ud_wait(hostping_ud_ep *const *eps, uint32_t n, uint64_t spin_ns, uint32_t block_ms, hostping_ud_reply *out, uint32_t max, uint32_t *nout, char *err);
 
+/* Does nothing. Its name changes with the layout of the structs above, so that
+ * a caller built against this header does not link with a library of another
+ * layout, for example a stale archive in zig/zig-out. Raise the number here, in
+ * capi.zig and in internal/zigprobe whenever a struct changes. */
+void hostping_abi_2(void);
 const char *hostping_version(void);
 int hostping_loopback(const hostping_loopback_req *req, hostping_loopback_res *res);
 /* One synchronized live loopback round. reqs and results each have n

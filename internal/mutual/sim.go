@@ -11,8 +11,8 @@ import (
 )
 
 // SimTransport is the probe path of the --sim world: a pair that the world
-// cannot connect has no route, and every other probe is lost with the pair's
-// simulated loss ratio or answered after the simulated RTT.
+// cannot connect has no route, and every other probe is lost at the pair's
+// simulated loss rate or answered after the simulated RTT.
 type SimTransport struct {
 	World *sim.World
 	RNICs []model.RNIC
@@ -55,7 +55,7 @@ func (t *SimTransport) Send(src, dst int, seq uint32) (uint64, error) {
 	if f == nil {
 		f = rand.Float64
 	}
-	if m.LossRatio > 0 && f() < m.LossRatio {
+	if loss := t.World.LossRate(m.Src, m.Dst); loss > 0 && f() < loss {
 		return now, nil
 	}
 	t.queued = append(t.queued, Reply{Src: src, Seq: seq, AtNs: now + m.RTTnsP50})

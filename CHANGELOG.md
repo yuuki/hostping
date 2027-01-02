@@ -35,10 +35,11 @@ becomes the notes of its GitHub Release (see
   remaining fields have moved (#80).
 - `--sim --fault drops:…` loses 5% of the mutual probes for every
   `--mutual-iters`. It lost 3/64, rounded down again, for values other than 64:
-  4 of 100, and none of 20. Reports with the default are the same (#80).
-- `--sim` rejects a `--topology-file` with a path that has no bandwidth: a link
-  without `capacity_bps`, and an RNIC without `line_rate_bps`. It reported
-  197 Gb/s for such a path (#80).
+  4 of 100, and none of 20. The scheduled mutual probe loses 5% as well, not
+  3/64. Reports of a burst with the default are the same (#80).
+- `--sim` rejects a `--topology-file` with a path that has no bandwidth: one
+  that crosses a link without `capacity_bps` and whose RNIC has no
+  `line_rate_bps`. It reported 197 Gb/s for such a path (#80).
 - `hostpingctl eq` computes in Go and prints `"via": "go"` (#80).
 
 ### Fixed

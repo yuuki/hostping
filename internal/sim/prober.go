@@ -28,11 +28,7 @@ func (p Prober) Mutual(ctx context.Context, src, dst model.RNIC) (model.MutualMe
 	if err := ctx.Err(); err != nil {
 		return model.MutualMeasurement{}, err
 	}
-	iters := p.MutualIters
-	if iters == 0 {
-		iters = defaultMutualIters
-	}
-	return p.World.MutualBurst(src.ID, dst.ID, iters), nil
+	return p.World.MutualBurst(src.ID, dst.ID, p.MutualIters), nil
 }
 
 // Collective models all paths under the same load. A contention fault halves

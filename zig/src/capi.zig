@@ -48,6 +48,9 @@ fn setVerbsErr(dst: []u8, err: anyerror) void {
     setErr(dst, msg);
 }
 
+/// Its name is the layout's number: see include/hostping.h.
+export fn hostping_abi_2() void {}
+
 export fn hostping_version() [*:0]const u8 {
     return std.fmt.comptimePrint("{s}", .{build_options.version});
 }

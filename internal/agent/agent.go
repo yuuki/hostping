@@ -83,16 +83,18 @@ func probeTimeoutMS(d time.Duration) uint32 {
 	return uint32(ms)
 }
 
-// NewProber is the simulated world's prober under --sim, which never calls the
-// probe library, and the live one otherwise, which has no simulated mode.
+// NewProber is the simulated world's prober under --sim, which never probes
+// through the Zig library, and the live one otherwise, which has no simulated mode.
 func NewProber(cfg config.Config, g topology.Graph) (engine.Prober, *sim.World, error) {
 	if cfg.Sim {
 		w := sim.New(g)
-		if err := w.ApplyFault(cfg.SimFault); err != nil {
-			return nil, nil, err
-		}
+		// Before the fault, which can hide a missing capacity: whether a
+		// topology file is accepted depends on the file alone.
 		if err := w.CheckPaths(); err != nil {
 			return nil, nil, fmt.Errorf("--sim: %w", err)
+		}
+		if err := w.ApplyFault(cfg.SimFault); err != nil {
+			return nil, nil, err
 		}
 		return sim.Prober{World: w, MutualIters: cfg.MutualIters}, w, nil
 	}

@@ -58,15 +58,16 @@ func TestSimTransportSendFollowsWorld(t *testing.T) {
 }
 
 // A probe over an RNIC with injected drops is lost when the uniform sample
-// falls below the pair's loss ratio: Send reports no error (the probe went
+// falls below the pair's loss rate: Send reports no error (the probe went
 // out) and no reply ever arrives. Float is the sample, so a test decides.
 func TestSimTransportLossDrawsFromFloat(t *testing.T) {
 	tr, w := simTransport(t, "drops:rnic0")
-	loss := w.Mutual("rnic0", "rnic1").LossRatio
-	if loss <= 0 || loss >= 1 {
-		t.Fatalf("drops fault gives loss ratio %v, want strictly between 0 and 1", loss)
+	loss := w.LossRate("rnic0", "rnic1")
+	// The injected rate itself, not the 3/64 a default burst loses of it.
+	if loss != 0.05 {
+		t.Fatalf("drops fault gives loss rate %v, want 0.05", loss)
 	}
-	tr.Float = func() float64 { return loss / 2 }
+	tr.Float = func() float64 { return 0.049 }
 	if _, err := tr.Send(0, 1, 1); err != nil {
 		t.Fatalf("a lost probe must not be an error: %v", err)
 	}
@@ -83,7 +84,7 @@ func TestSimTransportLossDrawsFromFloat(t *testing.T) {
 	}
 	reps, _ := tr.Wait(0, 0)
 	if len(reps) != 2 || reps[0].Seq != 2 || reps[1].Seq != 3 {
-		t.Fatalf("samples at and above the loss ratio must be answered, in send order: %+v", reps)
+		t.Fatalf("samples at and above the loss rate must be answered, in send order: %+v", reps)
 	}
 	// A pair without drops never consults the sample.
 	tr.Float = func() float64 { t.Fatal("Float called for a lossless pair"); return 0 }

@@ -5,6 +5,9 @@ package zigprobe
 #cgo linux LDFLAGS: ${SRCDIR}/../../zig/zig-out/lib/libhostping_probe.a -libverbs -lpthread -ldl -lm -lc
 #cgo darwin LDFLAGS: ${SRCDIR}/../../zig/zig-out/lib/libhostping_probe.a
 #include "hostping.h"
+
+// Fails the link with a probe library of another struct layout.
+__attribute__((used)) static void (*const require_abi)(void) = hostping_abi_2;
 */
 import "C"
 import (
@@ -350,6 +353,7 @@ type cMutualRes struct {
 	rc                  int
 	err                 string
 	p50, p99            uint64
+	lossRatio           float64
 	sent, recvd         uint32
 	connected, reliable bool
 }
@@ -390,6 +394,7 @@ func fakeMutual(src, dst model.RNIC, r cMutualRes) (model.MutualMeasurement, err
 	res.rtt_ns_p99 = C.uint64_t(r.p99)
 	res.sent = C.uint32_t(r.sent)
 	res.recvd = C.uint32_t(r.recvd)
+	res.loss_ratio = C.double(r.lossRatio)
 	if r.connected {
 		res.connected = 1
 	}

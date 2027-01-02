@@ -59,11 +59,11 @@ func TestLoopbackFailure(t *testing.T) {
 // burst that ended early is a measurement with a reason.
 func TestMutualResult(t *testing.T) {
 	got, err := fakeMutual(resRNIC, resPeer, cMutualRes{
-		err: "Wc: src send: flushed (5)", p50: 1, p99: 2, sent: 4, recvd: 3, connected: true, reliable: true,
+		err: "Wc: src send: flushed (5)", p50: 1, p99: 2, sent: 4, recvd: 3, lossRatio: 0.25, connected: true, reliable: true,
 	})
 	want := model.MutualMeasurement{
 		Src: "rnic0", Dst: "rnic1", Connected: true, RTTnsP50: 1, RTTnsP99: 2,
-		Sent: 4, Recv: 3, Reliable: true, Error: "Wc: src send: flushed (5)",
+		Sent: 4, Recv: 3, LossRatio: 0.25, Reliable: true, Error: "Wc: src send: flushed (5)",
 	}
 	if err != nil || got != want {
 		t.Errorf("got %+v err=%v, want %+v", got, err, want)
@@ -96,5 +96,15 @@ func TestMutualFailure(t *testing.T) {
 		if got != want || !errors.Is(err, tc.err) {
 			t.Errorf("rc=%d: got %+v err=%v, want %+v err=%v", tc.rc, got, err, want, tc.err)
 		}
+	}
+	// Reliable is the library's word, not implied by the failure.
+	got, err := fakeMutual(resRNIC, resPeer, cMutualRes{rc: rcConnect})
+	if want := (model.MutualMeasurement{Src: "rnic0", Dst: "rnic1", LossRatio: 1}); err != nil || got != want {
+		t.Errorf("not reliable: got %+v err=%v, want %+v", got, err, want)
+	}
+	// A pair that did connect is not a "not connected" measurement.
+	got, err = fakeMutual(resRNIC, resPeer, cMutualRes{rc: rcTimeout, connected: true})
+	if got != (model.MutualMeasurement{}) || !errors.Is(err, model.ErrProbe) {
+		t.Errorf("connected with a failure code: got %+v err=%v, want ErrProbe", got, err)
 	}
 }
