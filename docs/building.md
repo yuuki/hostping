@@ -4,11 +4,15 @@ Building needs Go 1.27 and Zig 0.17 (`mise.toml`). Live probes also need
 `libibverbs` (Linux). The Zig probe library is a static archive that cgo links
 into both binaries.
 
-After a change in `zig/src`, build with `make` (`make bin`, `make test`, or
+After a change in `zig/` or `include/`, also one that came with a `git pull`,
+build with `make` (`make bin`, `make test`, or
 `make zig` before a plain `go build` or `go test`). Go does not notice a
 changed archive by itself. `zig build`, which `make` runs, therefore also
 writes the archive's hash to `internal/zigprobe/probe_stamp.c`, a generated
 file that git ignores. The changed hash makes Go link again.
+
+An undefined symbol `hostping_abi_…` at link time means that the archive in
+`zig/zig-out` is from another version of the C structs. Run `make zig`.
 
 The Linux container is the default development environment. It links
 `libibverbs` the same way a real RDMA host does. `--sim` still needs no NIC.

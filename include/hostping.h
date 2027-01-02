@@ -38,7 +38,7 @@ extern "C" {
 #define HOSTPING_ERR_NO_ROUTE 12
 
 /* hostping_loopback_res.addr_mode: how a live probe addressed its port. */
-#define HOSTPING_ADDR_NONE 0       /* no live probe (sim) */
+#define HOSTPING_ADDR_NONE 0       /* no probe answered */
 #define HOSTPING_ADDR_ROCEV2_GID 1 /* RoCEv2 GID, GRH */
 #define HOSTPING_ADDR_IB_LID 2     /* InfiniBand LID, no GRH */
 #define HOSTPING_ADDR_IB_LID_GRH 3 /* InfiniBand LID plus a GRH over GID 0 */
@@ -52,20 +52,11 @@ typedef struct hostping_loopback_req {
     uint32_t large_size;
     uint32_t iters;
     uint32_t timeout_ms;
-    int32_t sim;
-    uint64_t sim_path_bw_bps;
-    uint64_t sim_path_lat_ns;
-    uint64_t sim_tproc_ns;
-    uint64_t sim_loss_ppm;
     char gpu_bdf[HOSTPING_NAME_LEN];
-    /* Verb execution times the simulator reports back verbatim (sim != 0). */
-    uint64_t sim_gpu_alloc_ns;
-    uint64_t sim_mr_reg_ns;
-    uint64_t sim_qp_setup_ns;
     /* --mem-warmup: for a memory endpoint (gpu_index < 0), write both
      * NUMA-bound buffers from the CPU with non-temporal stores for this long
      * right before the timed iterations; 0 = off, capped at 1 s. Ignored for
-     * GPU endpoints and by the simulator. */
+     * GPU endpoints. */
     uint64_t mem_warmup_ns;
 } hostping_loopback_req;
 
@@ -106,10 +97,6 @@ typedef struct hostping_mutual_req {
     uint32_t msg_size;
     uint32_t iters;
     uint32_t timeout_ms;
-    int32_t sim;
-    uint64_t sim_rtt_ns;
-    uint32_t sim_loss_ppm;
-    int32_t sim_connect_fail;
     /* HOSTPING_MUTUAL_RC (0): RC SEND ping-pong; RC retransmission hides an
      * isolated loss. HOSTPING_MUTUAL_UD (1): UD request/reply, where one lost
      * packet is one timed-out probe (ToN'24 IV-A-2). */
@@ -162,6 +149,11 @@ int hostping_ud_send(hostping_ud_ep *const *eps, uint32_t n, uint32_t src, uint3
  * to block_ms, returning as soon as a reply is in. *nout is the reply count. */
 int hostping_ud_wait(hostping_ud_ep *const *eps, uint32_t n, uint64_t spin_ns, uint32_t block_ms, hostping_ud_reply *out, uint32_t max, uint32_t *nout, char *err);
 
+/* Does nothing. Its name changes with the layout of the structs above, so that
+ * a caller built against this header does not link with a library of another
+ * layout, for example a stale archive in zig/zig-out. Raise the number here, in
+ * capi.zig and in internal/zigprobe whenever a struct changes. */
+void hostping_abi_2(void);
 const char *hostping_version(void);
 int hostping_loopback(const hostping_loopback_req *req, hostping_loopback_res *res);
 /* One synchronized live loopback round. reqs and results each have n
@@ -177,8 +169,6 @@ int hostping_collective(const hostping_loopback_req *reqs, hostping_loopback_res
  * longer use. Call between runs so an idle process holds no GPU context. */
 void hostping_gpu_release(void);
 int hostping_mutual(const hostping_mutual_req *req, hostping_mutual_res *res);
-uint64_t hostping_sim_latency_ns(uint64_t tproc_ns, uint64_t lathost_ns, uint64_t size_bytes, uint64_t bw_bps);
-uint64_t hostping_sim_bandwidth_bps(uint64_t size_bytes, uint64_t lat_large_ns, uint64_t lat_small_ns);
 
 #ifdef __cplusplus
 }

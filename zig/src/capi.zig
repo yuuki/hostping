@@ -1,5 +1,4 @@
 const std = @import("std");
-const sim = @import("sim.zig");
 const verbs = @import("verbs.zig");
 const errclass = @import("errclass.zig");
 const abi = @import("abi.zig");
@@ -49,16 +48,11 @@ fn setVerbsErr(dst: []u8, err: anyerror) void {
     setErr(dst, msg);
 }
 
+/// Its name is the layout's number: see include/hostping.h.
+export fn hostping_abi_2() void {}
+
 export fn hostping_version() [*:0]const u8 {
     return std.fmt.comptimePrint("{s}", .{build_options.version});
-}
-
-export fn hostping_sim_latency_ns(tproc_ns: u64, lathost_ns: u64, size_bytes: u64, bw_bps: u64) u64 {
-    return sim.latencyNs(tproc_ns, lathost_ns, size_bytes, bw_bps);
-}
-
-export fn hostping_sim_bandwidth_bps(size_bytes: u64, lat_large_ns: u64, lat_small_ns: u64) u64 {
-    return sim.bandwidthBps(size_bytes, lat_large_ns, lat_small_ns);
 }
 
 export fn hostping_loopback(req: *const LoopbackReq, res: *LoopbackRes) i32 {
@@ -67,21 +61,6 @@ export fn hostping_loopback(req: *const LoopbackReq, res: *LoopbackRes) i32 {
     const large = if (req.large_size == 0) 256 * 1024 else req.large_size;
     const iters = if (req.iters == 0) 16 else req.iters;
     const timeout = if (req.timeout_ms == 0) 2000 else req.timeout_ms;
-
-    if (req.sim != 0) {
-        const tproc = if (req.sim_tproc_ns == 0) 400 else req.sim_tproc_ns;
-        var host = req.sim_path_lat_ns;
-        if (host >= tproc) host -= tproc;
-        const bw = if (req.sim_path_bw_bps == 0) 197_000_000_000 else req.sim_path_bw_bps;
-        sim.loopbackSim(small, large, tproc, host, bw, &res.small_lat_ns_p50, &res.small_lat_ns_p99, &res.large_lat_ns_p50, &res.bandwidth_bps);
-        res.completions = iters;
-        // Setup verbs have no Eq.1 model; the caller's world supplies them.
-        res.gpu_alloc_ns = if (req.gpu_index >= 0) req.sim_gpu_alloc_ns else 0;
-        res.mr_reg_ns = req.sim_mr_reg_ns;
-        res.qp_setup_ns = req.sim_qp_setup_ns;
-        res.rc = abi.OK;
-        return abi.OK;
-    }
 
     const device = zstr(&req.device);
     const out = verbs.loopbackVerbs(device, req.numa_node, req.gpu_index, zstr(&req.gpu_bdf), small, large, iters, timeout, req.mem_warmup_ns) catch |err| {
@@ -129,7 +108,7 @@ export fn hostping_collective(reqs: [*]const LoopbackReq, results: [*]LoopbackRe
     }
     @memset(std.mem.sliceAsBytes(results[0..n]), 0);
     for (reqs[0..n], results[0..n]) |*req, *res| {
-        if (req.sim != 0 or req.small_size == 0 or req.small_size >= req.large_size or
+        if (req.small_size == 0 or req.small_size >= req.large_size or
             req.large_size > 16 * 1024 * 1024 or req.iters == 0 or req.iters > 512 or req.timeout_ms == 0)
         {
             res.rc = abi.ERR;
@@ -167,28 +146,6 @@ export fn hostping_mutual(req: *const MutualReq, res: *MutualRes) i32 {
         res.rc = abi.ERR;
         setErr(&res.err, err_msg_size_buf);
         return abi.ERR;
-    }
-    if (req.sim != 0) {
-        if (req.sim_connect_fail != 0) {
-            res.rc = abi.ERR_CONNECT;
-            res.connected = 0;
-            res.reliable = 0;
-            res.loss_ratio = 1;
-            setErr(&res.err, "simulated connect failure");
-            return abi.ERR_CONNECT;
-        }
-        res.connected = 1;
-        res.reliable = 0; // simulated loss is synthetic, not an RC timeout
-        res.rtt_ns_p50 = if (req.sim_rtt_ns == 0) 4000 else req.sim_rtt_ns;
-        res.rtt_ns_p99 = sim.mutualP99FromP50(res.rtt_ns_p50);
-        const iters = if (req.iters == 0) 64 else req.iters;
-        res.sent = iters;
-        const lost = @as(u32, @intCast((@as(u64, iters) * @as(u64, req.sim_loss_ppm)) / 1_000_000));
-        res.drops = lost;
-        res.recvd = iters - @min(iters, lost);
-        if (res.sent > 0) res.loss_ratio = @as(f64, @floatFromInt(res.drops)) / @as(f64, @floatFromInt(res.sent));
-        res.rc = abi.OK;
-        return abi.OK;
     }
     const src = zstr(&req.src_device);
     const dst = zstr(&req.dst_device);
@@ -316,7 +273,6 @@ export fn hostping_ud_wait(eps: [*]const ?*verbs.UdEp, n: u32, spin_ns: u64, blo
 }
 
 test {
-    _ = sim;
     _ = errclass;
     _ = abi;
 }

@@ -28,6 +28,19 @@ becomes the notes of its GitHub Release (see
   false `rnic_connectivity_failure`. Such a pair keeps the round trips measured
   before the error, or is left out of the report when none was answered. Its
   `hostping.mutual.*` gauges then keep their last values (#96).
+- `--sim` runs in Go only. The Zig probe library no longer has a simulated
+  mode, so a live probe cannot return a simulated reading. The `sim*` fields of
+  `hostping_loopback_req` and `hostping_mutual_req`, `hostping_sim_latency_ns`
+  and `hostping_sim_bandwidth_bps` are removed from the C ABI, and the
+  remaining fields have moved (#80).
+- `--sim --fault drops:…` loses 5% of the mutual probes for every
+  `--mutual-iters`. It lost 3/64, rounded down again, for values other than 64:
+  4 of 100, and none of 20. The scheduled mutual probe loses 5% as well, not
+  3/64. Reports of a burst with the default are the same (#80).
+- `--sim` rejects a `--topology-file` with a path that has no bandwidth: one
+  that crosses a link without `capacity_bps` and whose RNIC has no
+  `line_rate_bps`. It reported 197 Gb/s for such a path (#80).
+- `hostpingctl eq` computes in Go and prints `"via": "go"` (#80).
 
 ### Fixed
 

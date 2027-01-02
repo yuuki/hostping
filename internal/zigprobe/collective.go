@@ -66,31 +66,3 @@ func collectiveCountABI(n int) (limit, rc, first int, roundFault bool, msg strin
 	code := C.hostping_collective(&reqs[0], &results[0], C.uint32_t(n))
 	return C.HOSTPING_COLLECTIVE_MAX_STREAMS, int(code), int(results[0].rc), results[0].round_fault != 0, C.GoString(&results[0].err[0])
 }
-
-// Collective models all paths under the same load. A contention fault
-// halves bandwidth and adds 1 us only while the other RNICs are active.
-func (p SimProber) Collective(ctx context.Context, targets []model.LoopbackTarget, small, large uint32) ([]model.PathMeasurement, error) {
-	if err := model.CheckCollectiveSize(len(targets)); err != nil {
-		return nil, err
-	}
-	timeout, err := effectiveTimeoutMS(ctx, p.Prober.timeoutMS())
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]model.PathMeasurement, len(targets))
-	for i, t := range targets {
-		req, err := p.loopbackReq(t.RNIC, t.Endpoint, small, large, timeout)
-		if err != nil {
-			return nil, err
-		}
-		path, _ := p.Graph.Path(t.RNIC.ID, t.Endpoint.ID)
-		bw, lat := p.World.CollectiveValues(path)
-		req.sim_path_bw_bps = C.uint64_t(bw)
-		req.sim_path_lat_ns = C.uint64_t(lat)
-		rows[i], err = callLoopback(t.RNIC, t.Endpoint, req)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return rows, nil
-}

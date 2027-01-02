@@ -480,6 +480,18 @@ func (w *World) gpuEndpoint(id string) bool {
 	return ok && e.Kind == model.EndpointGPU
 }
 
+// CheckPaths rejects a graph with a path that has no bandwidth at all, which
+// a hand-written --topology-file can describe: Eq.1 divides by it, so the path
+// has no reading, and a made-up one would pass for a measurement.
+func (w *World) CheckPaths() error {
+	for _, p := range w.Graph.Paths {
+		if w.PathBW(p) == 0 {
+			return fmt.Errorf("path %s -> %s has no bandwidth to simulate: set line_rate_bps of RNIC %s, or capacity_bps of every link of the path", p.RNIC, p.Endpoint, p.RNIC)
+		}
+	}
+	return nil
+}
+
 // Loopback implements paper Eq.1 for one RNIC→endpoint pair.
 func (w *World) Loopback(rnic, endpoint string, small, large uint32) (model.PathMeasurement, error) {
 	p, ok := w.Graph.Path(rnic, endpoint)
@@ -520,9 +532,7 @@ func (w *World) measure(p model.Path, small, large uint32, bw, host uint64) mode
 }
 
 // Verbs is the setup verb time a loopback probe to endpoint reports, from
-// any RNIC: registration time belongs to the endpoint's memory. The Zig
-// simulator echoes these back through the C ABI rather than modelling them,
-// so this is the single source for both simulated probers.
+// any RNIC: registration time belongs to the endpoint's memory.
 func (w *World) Verbs(endpoint string) model.VerbNs {
 	v := model.VerbNs{MRReg: simHostMRRegNs, QPSetup: simQPSetupNs}
 	if w.gpuEndpoint(endpoint) {
@@ -538,22 +548,32 @@ func (w *World) Verbs(endpoint string) model.VerbNs {
 // simMutualRTTnsP50 is the idle intra-host RoCE RTT the simulator reports.
 const simMutualRTTnsP50 uint64 = 4000
 
+// defaultMutualIters is the round trips of a mutual burst, as --mutual-iters
+// defaults to.
+const defaultMutualIters uint32 = 64
+
+// Mutual is MutualBurst over the default number of round trips.
 func (w *World) Mutual(src, dst string) model.MutualMeasurement {
+	return w.MutualBurst(src, dst, defaultMutualIters)
+}
+
+// MutualBurst is the mutual probe src -> dst over iters round trips, of which
+// it loses LossRate, rounded down to whole probes. 0 iters is the default.
+func (w *World) MutualBurst(src, dst string, iters uint32) model.MutualMeasurement {
+	if iters == 0 {
+		iters = defaultMutualIters
+	}
 	m := model.MutualMeasurement{
 		Src: src, Dst: dst, Connected: true,
 		RTTnsP50: simMutualRTTnsP50, RTTnsP99: MutualP99FromP50(simMutualRTTnsP50),
-		Sent: 64, Recv: 64,
+		Sent: iters, Recv: iters,
 	}
 	if w.ConnectFail[src] || w.ConnectFail[dst] || w.Isolated[src] != w.Isolated[dst] {
 		// A QP that never connected has no RTT and sent nothing; reporting a
 		// latency for it would be inventing a measurement that did not happen.
 		return model.MutualMeasurement{Src: src, Dst: dst, Connected: false, LossRatio: 1}
 	}
-	ppm := w.DropPPM[src]
-	if w.DropPPM[dst] > ppm {
-		ppm = w.DropPPM[dst]
-	}
-	if ppm > 0 {
+	if ppm := w.dropPPM(src, dst); ppm > 0 {
 		lost := uint32(uint64(m.Sent) * uint64(ppm) / 1_000_000) //nolint:gosec // G115: the simulated faults drop at most 25% (DropPPM <= 1e6), so lost <= Sent
 		if lost >= m.Sent {
 			lost = m.Sent
@@ -564,15 +584,22 @@ func (w *World) Mutual(src, dst string) model.MutualMeasurement {
 	return m
 }
 
+// dropPPM is the drop rate of the worse RNIC of a pair, per million probes.
+func (w *World) dropPPM(src, dst string) uint32 {
+	return max(w.DropPPM[src], w.DropPPM[dst])
+}
+
+// LossRate is the share of mutual probes src -> dst loses, in [0, 1].
+func (w *World) LossRate(src, dst string) float64 {
+	return float64(w.dropPPM(src, dst)) / 1_000_000
+}
+
 // P99FromP50 is the synthetic loopback tail. Eq.1 is deterministic, so there
 // is no measured distribution to take a percentile of; the simulator reports
-// p50 plus 5%. sim.zig's p99FromP50 must stay identical — the same world is
-// simulated in Zig when --sim runs through the C ABI, and
-// TestZigSimMatchesGoSim in internal/zigprobe locks the two together.
+// p50 plus 5%.
 func P99FromP50(p50 uint64) uint64 { return p50 + p50/20 }
 
-// MutualP99FromP50 is the same synthetic tail for mutual RTT, matching
-// sim.zig's mutualP99FromP50.
+// MutualP99FromP50 is the same synthetic tail for mutual RTT.
 func MutualP99FromP50(p50 uint64) uint64 { return p50 + p50/4 }
 
 // LatencyNs is NSDI'23 Eq.1: Tproc + Lathost + Size/BWhost.

@@ -39,15 +39,7 @@ pub const LoopbackReq = extern struct {
     large_size: u32,
     iters: u32,
     timeout_ms: u32,
-    sim: i32,
-    sim_path_bw_bps: u64,
-    sim_path_lat_ns: u64,
-    sim_tproc_ns: u64,
-    sim_loss_ppm: u64,
     gpu_bdf: [NAME_LEN]u8,
-    sim_gpu_alloc_ns: u64,
-    sim_mr_reg_ns: u64,
-    sim_qp_setup_ns: u64,
     mem_warmup_ns: u64,
 };
 
@@ -76,10 +68,6 @@ pub const MutualReq = extern struct {
     msg_size: u32,
     iters: u32,
     timeout_ms: u32,
-    sim: i32,
-    sim_rtt_ns: u64,
-    sim_loss_ppm: u32,
-    sim_connect_fail: i32,
     transport: i32,
 };
 

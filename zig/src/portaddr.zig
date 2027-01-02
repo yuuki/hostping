@@ -34,7 +34,7 @@ pub const Port = struct {
 /// How a probe addressed its port. The numeric values are
 /// HOSTPING_ADDR_* in include/hostping.h.
 pub const Mode = enum(i32) {
-    /// No live probe ran (the simulator).
+    /// No probe answered.
     none = 0,
     /// A RoCEv2 GID with a GRH (`is_global = 1`).
     rocev2_gid = 1,
