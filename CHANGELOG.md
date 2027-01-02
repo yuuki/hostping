@@ -38,7 +38,7 @@ becomes the notes of its GitHub Release (see
   4 of 100, and none of 20. The scheduled mutual probe loses 5% as well, not
   3/64. Reports of a burst with the default are the same (#80).
 - `--sim` rejects a `--topology-file` with a path that has no bandwidth: one
-  that crosses a link without `capacity_bps` and whose RNIC has no
+  on which no link has a `capacity_bps` and whose RNIC has no
   `line_rate_bps`. It reported 197 Gb/s for such a path (#80).
 - `hostpingctl eq` computes in Go and prints `"via": "go"` (#80).
 
@@ -57,6 +57,10 @@ becomes the notes of its GitHub Release (see
   ends a burst at the first completion error instead of waiting out every
   remaining `--mutual-timeout` (up to 32 s per pair at the defaults), and it
   destroys its QPs before it releases their buffers (#96).
+- `--sim` with a `--topology-file` finds a slow link also when another link of
+  the path has no `capacity_bps`, such as the package mesh of a discovered
+  host. One such link hid the capacities of all the others, so the path read as
+  healthy and an injected fault could be missed (#100).
 
 ## [0.4.0] - 2027-01-01
 

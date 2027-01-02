@@ -403,14 +403,18 @@ func (w *World) Hints() map[string]string {
 	return h
 }
 
-// PathBW is the bandwidth p reads at: its slowest hop, capped by the RNIC
+// PathBW is the bandwidth p reads at: its slowest hop of known capacity (a hop
+// of unknown capacity, 0, says nothing about the others), capped by the RNIC
 // (slow start, tx window, line rate, a busy RNIC's service load), a
 // hairpinned GPU path's root-complex level and the level's baseline.
 func (w *World) PathBW(p model.Path) uint64 {
 	var min uint64
-	for i, id := range p.LinkIDs {
+	for _, id := range p.LinkIDs {
 		bw := w.LinkBW[id]
-		if i == 0 || bw < min {
+		if bw == 0 {
+			continue
+		}
+		if min == 0 || bw < min {
 			min = bw
 		}
 	}
@@ -480,13 +484,14 @@ func (w *World) gpuEndpoint(id string) bool {
 	return ok && e.Kind == model.EndpointGPU
 }
 
-// CheckPaths rejects a graph with a path that has no bandwidth at all, which
-// a hand-written --topology-file can describe: Eq.1 divides by it, so the path
+// CheckPaths rejects a graph with a path that has no bandwidth at all (no link
+// of known capacity, and an RNIC without a line rate), which a hand-written
+// --topology-file can describe: Eq.1 divides by it, so the path
 // has no reading, and a made-up one would pass for a measurement.
 func (w *World) CheckPaths() error {
 	for _, p := range w.Graph.Paths {
 		if w.PathBW(p) == 0 {
-			return fmt.Errorf("path %s -> %s has no bandwidth to simulate: set line_rate_bps of RNIC %s, or capacity_bps of every link of the path", p.RNIC, p.Endpoint, p.RNIC)
+			return fmt.Errorf("path %s -> %s has no bandwidth to simulate: set line_rate_bps of RNIC %s, or capacity_bps of a link of the path", p.RNIC, p.Endpoint, p.RNIC)
 		}
 	}
 	return nil
