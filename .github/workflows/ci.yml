@@ -95,7 +95,7 @@ jobs:
       - name: make test-race
         run: make test-race
 
-      # The script that runs the model checkers; the quint job runs the checks.
+      # The script that runs the model checkers; models.yml runs the checks.
       - name: make test-scripts
         run: make test-scripts
 
@@ -137,63 +137,6 @@ jobs:
           name: fuzz-failures
           path: '**/testdata/fuzz/**'
           if-no-files-found: ignore
-
-  # Model-check every model in specs/ (make test-quint), each in a job of its
-  # own. Only weekly and by hand: a pull request replays the committed
-  # executions of the models as ordinary Go tests.
-  quint:
-    name: Quint (${{ matrix.model }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        model: [passive_events, idle_run, collective_round]
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      # Node.js and Java 21 come with the runner image; its default Java can
-      # be older, and the pinned Apalache release needs 21.
-      - name: make test-quint
-        env:
-          MODEL: ${{ matrix.model }}
-        run: |
-          export JAVA_HOME="${JAVA_HOME_21_X64:?no Java 21 on this runner image}"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          make test-quint QUINT_ONLY="$MODEL.qnt"
-
-  # Replay random executions of the models against the daemon loop, when quint
-  # runs. The log has the seed; QUINT_SEED=<seed> make test-mbt repeats the run.
-  mbt:
-    name: Model-based tests
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - uses: mlugg/setup-zig@v2.2.1
-        with:
-          version: 0.17.1
-
-      - name: Install libibverbs
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libibverbs-dev
-
-      # Node.js, for Quint, comes with the runner image.
-      - name: make test-mbt
-        run: make test-mbt
 
   workflows:
     name: Workflows

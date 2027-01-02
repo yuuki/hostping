@@ -97,14 +97,11 @@ func (s Suite) TestTraces(t *testing.T) {
 // executions of each instance, and HOSTPING_MBT_STEPS. QUINT_SEED repeats one run
 // of Quint, of at most maxSampled executions.
 func (s Suite) TestModel(t *testing.T) {
-	traces, err := strconv.Atoi(os.Getenv("HOSTPING_MBT_TRACES"))
-	if err != nil || traces <= 0 {
+	traces := number(t, "HOSTPING_MBT_TRACES", 0)
+	if traces == 0 {
 		t.Skip("set HOSTPING_MBT_TRACES, or run make test-mbt")
 	}
-	steps, err := strconv.Atoi(os.Getenv("HOSTPING_MBT_STEPS"))
-	if err != nil || steps <= 0 {
-		steps = defaultSteps
-	}
+	steps := number(t, "HOSTPING_MBT_STEPS", defaultSteps)
 	s.ForEach(t, func(t *testing.T, instance Instance) {
 		t.Parallel()
 		seen := map[string]int{}
@@ -124,6 +121,21 @@ func (s Suite) TestModel(t *testing.T) {
 			return slices.Contains(instance.Rare, situation)
 		}), seen)
 	})
+}
+
+// number is the positive number in an environment variable, or unset without the
+// variable. Anything else fails the test: it must not pass without an execution.
+func number(t *testing.T, name string, unset int) int {
+	t.Helper()
+	value, ok := os.LookupEnv(name)
+	if !ok {
+		return unset
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		t.Fatalf("%s=%q: want a positive number", name, value)
+	}
+	return n
 }
 
 // Update writes, for each instance, a small choice of the executions in

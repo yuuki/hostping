@@ -103,6 +103,33 @@ func TestDaemonIdleGateDenies(t *testing.T) {
 	}
 }
 
+// A denied run measured nothing, so the --busy-interval keeps counting from the
+// run before it.
+func TestDaemonIdleGateDeniedRunKeepsBusyInterval(t *testing.T) {
+	td := newTestDaemon(t, nil)
+	now := time.Unix(1_700_000_000, 0)
+	td.mon.Now = func() time.Time { return now }
+	td.mon.Cfg.BusyInterval = time.Hour
+	td.mon.ResumeIdle(now.Add(-30 * time.Minute)) // --idle-interval is an hour
+	f := &fakeGate{outcomes: []idleGateOutcome{gateDeny}}
+	td.gate = gateWith(f, nil)
+	td.idleRun(t) // the busy interval starts
+	now = now.Add(30 * time.Minute)
+	td.tick(t)
+	if f.calls != 1 {
+		t.Fatalf("gate ran %d times, want once", f.calls)
+	}
+	now = now.Add(30 * time.Minute)
+	gpus := td.mon.Sampler.(flakySampler).GPU
+	for i := range gpus {
+		gpus[i].Idle = false // periodic runs are for a loaded host
+	}
+	td.tick(t)
+	if _, ok := td.collect(t).stamp("hostping.engine.last_run_timestamp"); !ok {
+		t.Fatal("no periodic run one --busy-interval after the start: the denied run counted")
+	}
+}
+
 // Only the scheduled idle run is gated: a mutual-probe alarm on an idle host
 // runs without asking.
 func TestDaemonIdleGateLeavesAlarmRuns(t *testing.T) {

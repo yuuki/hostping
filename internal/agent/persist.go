@@ -55,8 +55,9 @@ func newPersister(cfg config.Config, g topology.Graph, bootID func() (string, er
 }
 
 // maxAge is how old the last recorded run may be for its streaks to count:
-// one flap window of idle runs. A streak older than that cannot be
-// consecutive with the next test.
+// one flap window of idle runs. That run may have been discarded: it counts
+// here as a sign that the daemon kept testing, as it would without a restart,
+// so the last run that counted for a streak can be older.
 func (p *persister) maxAge() time.Duration {
 	return time.Duration(p.cfg.FlapWindow) * p.cfg.IdleInterval
 }

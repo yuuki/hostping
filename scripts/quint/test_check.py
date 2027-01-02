@@ -44,6 +44,7 @@ class VerdictTest(unittest.TestCase):
             self.assertTrue(self.ok(a_check(expect), 1, VIOLATED))
             self.assertTrue(self.ok(a_check(expect, invariants=(), temporal="T"), 1, temporal))
             self.assertFalse(self.ok(a_check(expect), 0, PASSED))
+            self.assertFalse(self.ok(a_check(expect), 1, VIOLATED.replace("is violated.", "is violated by the initial state:")))
             self.assertFalse(self.ok(a_check(expect), 1, "Error: Deadlock reached.\nerror: found a counterexample\n"))
             self.assertFalse(self.ok(a_check(expect), 1, "java.lang.OutOfMemoryError\n"))
 
@@ -71,16 +72,16 @@ class ManifestTest(unittest.TestCase):
                     self.assertRegex(text, rf"\b(val|temporal) {name}: bool =")
 
     def test_ci_checks_every_model(self):
-        workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text()
+        workflow = (REPO / ".github" / "workflows" / "models.yml").read_text()
         models = re.search(r"^ +model: \[([^]]*)\]$", workflow, re.MULTILINE)
         self.assertIsNotNone(models)
         self.assertEqual(sorted(f"{m.strip()}.qnt" for m in models.group(1).split(",")),
                          sorted(p.name for p in (REPO / "specs").glob("*.qnt")))
 
     def test_rejects_a_state_property_as_temporal(self):
-        source = "  temporal Live: bool = eventually(x)\n  val Safe: bool = x\n  // temporal Old: bool = x\n"
-        check.check_temporal([a_check(invariants=(), temporal="Live"), a_check()], source)
-        for name in ("Safe", "Old", "Missing"):
+        source = "  temporal Live: bool = eventually(x)\n  temporal Uses: bool = Live implies x\n  temporal State: bool = x < 3\n  val y: bool = always(x)\n  val Safe: bool = x\n  // temporal Old: bool = x\n"
+        check.check_temporal([a_check(invariants=(), temporal=name) for name in ("Live", "Uses")] + [a_check()], source)
+        for name in ("Safe", "Old", "Missing", "State"):
             with self.assertRaises(ValueError, msg=name):
                 check.check_temporal([a_check(invariants=(), temporal=name)], source)
 

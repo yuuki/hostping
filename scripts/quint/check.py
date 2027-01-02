@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -53,6 +54,7 @@ EVALUATOR_SHA256 = "774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235
 STATES_RE = re.compile(r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue")
 DEPTH_RE = re.compile(r"depth of the complete state graph search is (\d+)")
 TLC_VIOLATION_RE = re.compile(r"Error: (Invariant \w+ is|Temporal property \w+ was) violated")
+TEMPORAL_OPERATORS = {"always", "eventually", "next", "weakFair", "strongFair", "leadsTo"}
 KEYS = {"main", "expect", "backend", "steps", "invariants", "temporal", "note"}
 
 
@@ -113,9 +115,19 @@ def parse_check(spec: str, where: str, item: dict) -> Check:
 def check_temporal(checks: list[Check], source: str) -> None:
     """Refuse a temporal check of something else than a temporal property: TLC
     would look at it in the initial state only, and pass."""
-    declared = set(re.findall(r"^\s*temporal\s+(\w+)", source, re.MULTILINE))
-    if wrong := {c.temporal for c in checks if c.temporal} - declared:
-        raise ValueError(f"not declared as temporal: {sorted(wrong)}")
+    code = re.sub(r"//[^\n]*", "", source)
+    bodies = {}
+    for definition in re.split(r"^(?=\s*(?:pure|val|def|temporal|action|var|const|type|module|import|nondet)\b)",
+                               code, flags=re.MULTILINE):
+        if m := re.match(r"\s*temporal\s+(\w+)(.*)", definition, re.DOTALL):
+            bodies[m.group(1)] = m.group(2)
+    # A definition is temporal when it uses a temporal operator, or one that does.
+    temporal: set[str] = set()
+    while found := {name for name, body in bodies.items() if name not in temporal
+                    and set(re.findall(r"\w+", body)) & (TEMPORAL_OPERATORS | temporal)}:
+        temporal |= found
+    if wrong := {c.temporal for c in checks if c.temporal} - temporal:
+        raise ValueError(f"no temporal properties: {sorted(wrong)}")
 
 
 def verdict(check: Check, status: int, output: str) -> tuple[bool, str]:
@@ -140,7 +152,9 @@ def verdict(check: Check, status: int, output: str) -> tuple[bool, str]:
         depth = DEPTH_RE.search(output)
         return done and distinct > 1 and states[-1][2] == "0" and depth is not None, \
             f"all {distinct} states, depth {depth.group(1) if depth else '?'}"
-    return found and TLC_VIOLATION_RE.search(output) is not None, f"counterexample after {distinct} states"
+    # A property that the initial state violates says nothing about the steps.
+    return found and TLC_VIOLATION_RE.search(output) is not None and "violated by the initial state" not in output, \
+        f"counterexample after {distinct} states"
 
 
 def command(quint: pathlib.Path, check: Check, port: int, apalache_version: str) -> list[str]:
@@ -196,11 +210,27 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+# The process groups that are running, to stop them on Ctrl-C.
+running: set[int] = set()
+running_lock = threading.Lock()
+
+
+def stop_all() -> None:
+    with running_lock:
+        for pid in running:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str], timeout: float) -> tuple[int | None, str]:
     """Run cmd in its own process group, which is killed as a whole on a
     timeout (the model checkers are child processes); the status is then None."""
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, start_new_session=True)
+    with running_lock:
+        running.add(proc.pid)
     try:
         output, _ = proc.communicate(timeout=timeout)
         return proc.returncode, output
@@ -208,6 +238,9 @@ def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str], timeout: float) 
         os.killpg(proc.pid, signal.SIGKILL)
         output, _ = proc.communicate()
         return None, output
+    finally:
+        with running_lock:
+            running.discard(proc.pid)
 
 
 def main(argv: list[str]) -> int:
@@ -249,19 +282,26 @@ def main(argv: list[str]) -> int:
     def one(check: Check) -> tuple[bool, str, str]:
         start = time.monotonic()
         status, output = run(command(quint, check, free_port(), args.apalache_version), specs, env, args.timeout)
-        ok, result = (False, "timed out") if status is None else verdict(check, status, output)
-        line = f"{check.label}: want {check.expect}, {result if ok else 'got something else'} " \
+        ok, result = (False, "") if status is None else verdict(check, status, output)
+        if not ok:
+            result = f"timed out after {args.timeout:g}s" if status is None else "got something else"
+        line = f"{check.label}: want {check.expect}, {result} " \
                f"({check.backend}, {time.monotonic() - start:.0f}s)"
         return ok, line, output
 
     failed = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(args.jobs, 1)) as pool:
-        for ok, line, output in pool.map(one, checks):
-            print(f"{'ok  ' if ok else 'FAIL'} {line}", flush=True)
-            if not ok:
-                failed += 1
-                # All of it: a counterexample is hundreds of lines long.
-                print(output, file=sys.stderr, flush=True)
+        try:
+            for ok, line, output in pool.map(one, checks):
+                print(f"{'ok  ' if ok else 'FAIL'} {line}", flush=True)
+                if not ok:
+                    failed += 1
+                    # All of it: a counterexample is hundreds of lines long.
+                    print(output, file=sys.stderr, flush=True)
+        except KeyboardInterrupt:
+            pool.shutdown(wait=False, cancel_futures=True)
+            stop_all()
+            raise
     print(f"{len(checks) - failed} of {len(checks)} checks ended as expected")
     return 1 if failed else 0
 
