@@ -4,7 +4,10 @@
 #
 # Not covered: the Zig version (mise.toml, the Dockerfile's ZIG_VERSION and
 # checksums, mlugg/setup-zig's `version:` in the workflows) and nfpm
-# (NFPM_TOOL_VERSION in the Dockerfile). Bump those by hand, together.
+# (NFPM_TOOL_VERSION in the Dockerfile). Bump those by hand, together. Nor are
+# the model checkers: Quint (specs/package.json and its lock file), Apalache
+# (Makefile) and Quint's evaluator (scripts/quint/check.py); specs/README.md says
+# what has to change together.
 version: 2
 updates:
   - package-ecosystem: github-actions

@@ -593,7 +593,8 @@ bandwidth: the link may still carry everything. Beyond the papers; see
   Data Link Protocol Error (`DLP`) or a Surprise Down (`SDES`) in one of the
   last three windows. One is enough, and it is named by two reports, the
   second one normally `--idle-interval` after the first. A new error window
-  starts a new pair and can carry the preceding window's reminder. An
+  starts a new pair and also names the earlier windows that two reports have
+  not named yet, each as `previous uncorrectable window (…)`. An
   observed error survives a later read failure or reset. The rate is
   unknown if no end supplied a complete window.
 

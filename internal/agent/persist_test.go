@@ -277,6 +277,59 @@ func TestShutdownWithNothingToSave(t *testing.T) {
 	}
 }
 
+// A state that could not be saved is written as the daemon stops, and so is one
+// that was restored and has not changed since.
+func TestShutdownSavesAgain(t *testing.T) {
+	cfg := stateCfg(t)
+	path := filepath.Join(cfg.StateDir, state.FileName)
+	d := startDaemon(t, cfg, "boot-a")
+	if err := os.Remove(cfg.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	d.confirmedIdleRun(t)
+	if !d.logs.has("not saved") {
+		t.Fatalf("logs %q, want a failed save", *d.logs)
+	}
+	if err := os.Mkdir(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.ps.shutdown(d.eng, &idleHold{})
+	if f := readState(t, cfg.StateDir); f.Gray["mem.0"] != 1 {
+		t.Fatalf("saved %+v, want the streak of the run", f)
+	}
+
+	d = startDaemon(t, cfg, "boot-a")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	d.ps.shutdown(d.eng, &idleHold{})
+	if f := readState(t, cfg.StateDir); f.Gray["mem.0"] != 1 {
+		t.Fatalf("saved %+v, want the restored streak", f)
+	}
+}
+
+// Streaks are restored up to one flap window of idle intervals after the last run.
+func TestStreakAgeLimit(t *testing.T) {
+	for _, tc := range []struct {
+		over time.Duration
+		want int
+	}{{0, 1}, {time.Second, 0}} {
+		cfg := stateCfg(t)
+		rep := startDaemon(t, cfg, "boot-a").confirmedIdleRun(t)
+		g := topology.Fig2()
+		limit := runEnd(rep).Add(time.Duration(cfg.FlapWindow)*cfg.IdleInterval + tc.over)
+		ps, err := newPersister(cfg, g, bootID("boot-a"), func() time.Time { return limit }, nolog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng := engine.New(cfg, g, nil)
+		ps.restore(eng, monitor.New(cfg, g, monitor.StaticSampler{}))
+		if got := eng.Gray["mem.0"]; got != tc.want {
+			t.Errorf("%v past the limit: streak %d, want %d", tc.over, got, tc.want)
+		}
+	}
+}
+
 // The idle timer resumes from the saved run: the next idle run is due
 // --idle-interval after the last one ended, not right after the restart.
 func TestIdleCadenceResumes(t *testing.T) {

@@ -718,6 +718,208 @@ func TestPassiveWatchOwesAnUncorrectableErrorTwoReports(t *testing.T) {
 	}
 }
 
+// An error that was counted as an idle-mode run started is named by the run's
+// report. When load returns and that report is discarded, no report has named
+// it yet, and the run may have taken so long that the next window counted an
+// error too. Both are still named by two reports, and so is one that a third
+// window replaces after a single report.
+func TestPassiveWatchOwesReplacedErrorsTwoReports(t *testing.T) {
+	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
+	t0 := time.Unix(1_700_000_000, 0)
+	named := map[int]int{}
+	count := func(n int) {
+		p.observe(&model.PCIePassive{Sampled: true, Findings: []model.PCIeLinkFinding{{
+			Link: "pcie.rnic2", State: model.PCIeLinkUncorrectable, WindowSeconds: 60, LastEvent: t0.Add(time.Duration(n) * time.Minute),
+			Ends: []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": uint64(n)}}}}}})
+	}
+	report := func(at time.Time) {
+		t.Helper()
+		rep, ok := p.due(at, false)
+		if !ok || len(rep.Causes) != 1 {
+			t.Fatalf("report %+v (due %v), want one cause", rep.Causes, ok)
+		}
+		p.includePrevious(rep)
+		p.emitted(at, rep)
+		for n := 1; n <= 3; n++ {
+			if strings.Contains(rep.Causes[0].Evidence, fmt.Sprintf("SDES=%d", n)) {
+				named[n]++
+			}
+		}
+	}
+
+	count(1) // and an idle-mode run starts, whose report is discarded
+	count(2)
+	report(t0.Add(2 * time.Minute))
+	count(3)
+	report(t0.Add(3 * time.Minute))
+	p.observe(&model.PCIePassive{Sampled: true})
+	report(t0.Add(3*time.Minute + passiveConfig().IdleInterval))
+	if named[1] != 2 || named[2] != 2 || named[3] != 2 {
+		t.Fatalf("reports per error %v, want two each", named)
+	}
+	if len(p.events) != 0 {
+		t.Fatalf("events left behind: %v", p.events)
+	}
+}
+
+// idleRunOver stands for an idle-mode run that was handed window n, and whose
+// held report is confirmed after window n+1 was counted.
+func idleRunOver(p *passiveWatch, t0 time.Time, n int) model.Report {
+	p.observe(uncorrectableWindow(t0, n))
+	rep := model.Report{Trigger: model.TriggerIdle, Causes: slices.Clone(p.causes), PCIeLinks: p.findings()}
+	p.observe(uncorrectableWindow(t0, n+1))
+	p.includePrevious(rep)
+	p.emitted(t0.Add(time.Duration(n+1)*time.Minute), rep)
+	return rep
+}
+
+// uncorrectableWindow is the reading after the n-th minute counted an error. The
+// count tells the windows apart in the evidence.
+func uncorrectableWindow(t0 time.Time, n int) *model.PCIePassive {
+	return &model.PCIePassive{Sampled: true, Findings: []model.PCIeLinkFinding{{
+		Link: "pcie.rnic2", State: model.PCIeLinkUncorrectable, WindowSeconds: 60, LastEvent: t0.Add(time.Duration(n) * time.Minute),
+		Ends: []model.PCIeLinkEnd{{BDF: "0000:38:00.0", Port: true, Uncorrectable: map[string]uint64{"SDES": uint64(n)}}}}}}
+}
+
+// Idle runs that follow each other without a pause leave no room for a passive
+// report, and every one of them is handed an error that a newer one has replaced
+// by the time its report is written. The report still counts for the error it
+// names, so nothing piles up.
+func TestPassiveWatchCountsAHeldReportOfAReplacedError(t *testing.T) {
+	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
+	t0 := time.Unix(1_700_000_000, 0)
+	named := map[int64]int{}
+	note := func(rep model.Report) {
+		for _, n := range eventsIn(rep.Causes[0].Evidence) {
+			named[n]++
+		}
+	}
+	const runs = 50
+	for n := 1; n <= runs; n++ {
+		note(idleRunOver(p, t0, n))
+		for _, ev := range p.events {
+			if len(ev.previous) > 1 {
+				t.Fatalf("after run %d: %d replaced errors kept, want one at the most", n, len(ev.previous))
+			}
+		}
+	}
+	// The runs pause, and the finding ends.
+	at := t0.Add((runs + 1) * time.Minute)
+	for range 2 {
+		rep, ok := p.due(at, false)
+		if !ok {
+			t.Fatalf("no passive report at %v", at)
+		}
+		p.includePrevious(rep)
+		p.emitted(at, rep)
+		note(rep)
+		p.observe(&model.PCIePassive{Sampled: true})
+		at = at.Add(passiveConfig().IdleInterval)
+	}
+	for n := int64(1); n <= runs+1; n++ {
+		if named[n] != 2 {
+			t.Errorf("error %d named by %d reports, want two", n, named[n])
+		}
+	}
+	if len(p.events) != 0 {
+		t.Fatalf("events left behind: %v", p.events)
+	}
+}
+
+// Two errors can be counted while a report is held. It names and counts for neither.
+func TestPassiveWatchHeldReportLeavesNewerErrorsOwed(t *testing.T) {
+	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
+	t0 := time.Unix(1_700_000_000, 0)
+	p.observe(uncorrectableWindow(t0, 1))
+	held := model.Report{Trigger: model.TriggerIdle, Causes: slices.Clone(p.causes), PCIeLinks: p.findings()}
+	p.observe(uncorrectableWindow(t0, 2))
+	p.observe(uncorrectableWindow(t0, 3))
+	at := t0.Add(4 * time.Minute)
+	for i, want := range [][]int64{{1}, {3, 1, 2}, {3, 2}} {
+		rep := held
+		if i > 0 {
+			var ok bool
+			if rep, ok = p.due(at, false); !ok {
+				t.Fatalf("report %d is not due", i)
+			}
+		}
+		p.includePrevious(rep)
+		p.emitted(at, rep)
+		if i > 0 {
+			at = at.Add(passiveConfig().IdleInterval)
+		}
+		if got := eventsIn(rep.Causes[0].Evidence); !slices.Equal(got, want) {
+			t.Fatalf("report %d names errors %v, want %v", i, got, want)
+		}
+		p.observe(&model.PCIePassive{Sampled: true})
+	}
+	if len(p.events) != 0 {
+		t.Fatalf("events left behind: %v", p.events)
+	}
+}
+
+// What is said of an error whose finding ended stays the end of the evidence when
+// the report also names an earlier error.
+func TestPassiveWatchEndsTheEvidenceOfAnEndedError(t *testing.T) {
+	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
+	t0 := time.Unix(1_700_000_000, 0)
+	p.observe(uncorrectableWindow(t0, 1))
+	p.observe(uncorrectableWindow(t0, 2))
+	p.observe(&model.PCIePassive{Sampled: true})
+	rep, ok := p.due(t0.Add(3*time.Minute), false)
+	if !ok {
+		t.Fatal("no report")
+	}
+	p.includePrevious(rep)
+	e := rep.Causes[0].Evidence
+	if !strings.HasSuffix(e, owedEvidence) || !slices.Equal(eventsIn(e), []int64{2, 1}) || !strings.Contains(e, "; previous uncorrectable window (") {
+		t.Fatalf("evidence %q, want errors 2 and 1, and then %q", e, owedEvidence)
+	}
+}
+
+// The first report of an error can be deferred past the window that counted it.
+// It still has the evidence of that window, not of the latest one.
+func TestPassiveWatchKeepsTheEvidenceOfADeferredError(t *testing.T) {
+	p := newPassiveWatch(passiveConfig(), topology.Fig2(), nolog)
+	t0 := time.Unix(1_700_000_000, 0)
+	p.observe(uncorrectableWindow(t0, 7))
+	later := uncorrectableWindow(t0, 7)
+	later.Findings[0].Ends[0].Uncorrectable = nil
+	p.observe(later)
+	rep, ok := p.due(t0.Add(8*time.Minute), false)
+	if !ok || !slices.Equal(eventsIn(rep.Causes[0].Evidence), []int64{7}) {
+		t.Fatalf("report %+v (due %v), want the count of the window with the error", rep.Causes, ok)
+	}
+}
+
+// A passive report that cannot be written is not retried: it counts as one of the
+// two that name an error, and the next one follows the usual pace.
+func TestDaemonPassiveReportThatIsLostCounts(t *testing.T) {
+	cfg := passiveConfig()
+	pd := newPassiveDaemon(t, cfg, "")
+	pd.mon.ResumeIdle(pd.clk.Add(1000 * time.Hour)) // no run
+	pd.mon.PCIeNeed = nil
+	pd.mon.ObservePCIe = func(*model.PCIePassive) { pd.passive.observe(uncorrectableWindow(pd.clk.Truncate(1000*time.Hour), 1)) }
+	stdout := pd.rp.stdout
+	pd.rp.stdout = failWriter{}
+	pd.step()
+	pd.step()
+	pd.rp.stdout = stdout
+	pd.step()
+	if reps := pd.reports(); len(reps) != 0 {
+		t.Fatalf("a lost report was retried at once: %+v", reps)
+	}
+	pd.stepFor(cfg.IdleInterval)
+	if reps := pd.reports(); len(reps) != 1 || reps[0].Trigger != model.TriggerPassive {
+		t.Fatalf("reports %+v, want one passive report after --idle-interval", reps)
+	}
+	for _, ev := range pd.passive.events {
+		if ev.reports != 2 {
+			t.Fatalf("%d reports counted, want the lost one and the written one", ev.reports)
+		}
+	}
+}
+
 // An uncorrectable error on a link whose error rate already stands is a new
 // event, not more of the same cause: it is reported at once, although a
 // report named the link's rate a minute ago, and a second time like every

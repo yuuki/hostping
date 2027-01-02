@@ -10,6 +10,11 @@ becomes the notes of its GitHub Release (see
 
 ### Added
 
+- Formal models in [specs/](specs/README.md), in Quint, of the two reports of
+  an uncorrectable PCIe error, of the streaks across idle runs and restarts,
+  and of the synchronization of a collective round. `make test-quint` checks
+  them, and the Go tests replay executions of the first two against the daemon
+  loop.
 - A `mutual` entry of the report has an `error` field: why a live pair could
   not be connected, or what ended the RC mutual probe's burst early, for example
   `Wc: src send: transport retry counter exceeded (12)` (#96).
@@ -26,6 +31,14 @@ becomes the notes of its GitHub Release (see
 
 ### Fixed
 
+- An uncorrectable PCIe link error is now named by two reports also when a
+  newer one on the same link replaces it before any report has named it. It was
+  named only once, and not at all if a third one followed before a report. The
+  packaged alert rules need a code in two reports. This could happen when the
+  report of an idle run was discarded. The evidence of `pcie_link_errors` can
+  now have more than one `previous uncorrectable window (…)`. As before, a
+  passive report that cannot be written is not retried, and a restart forgets
+  the errors that are still owed a report.
 - The RC mutual probe no longer counts a completion that arrives after its
   probe timed out as a later probe's, which gave an RTT that was too short. It
   ends a burst at the first completion error instead of waiting out every

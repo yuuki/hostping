@@ -19,16 +19,16 @@ instead of opening an issue.
 
 ## Checking your change
 
-You need Go, Zig 0.17 and, on Linux, `libibverbs-dev`
+You need Go, Zig 0.17, Python 3.11 or later and, on Linux, `libibverbs-dev`
 ([docs/building.md](docs/building.md); `make docker-test` runs the tests in
 the dev container). Before opening a pull request:
 
 ```bash
-make check     # golangci-lint, go vet, zig fmt, workflow lint, tests with -race
+make check     # golangci-lint, go vet, zig fmt, workflow lint, script tests, tests with -race
 ```
 
 [AGENTS.md](AGENTS.md) lists the extra checks a change needs (fuzzing,
-golden files, hardware runs).
+golden files, formal models, hardware runs).
 
 ## Commit messages
 
