@@ -14,7 +14,7 @@ require (
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.uber.org/goleak v1.3.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.86.0
 )
