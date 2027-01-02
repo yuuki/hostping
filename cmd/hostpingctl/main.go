@@ -12,7 +12,7 @@ import (
 	"github.com/yuuki/hostping/internal/agent"
 	"github.com/yuuki/hostping/internal/config"
 	"github.com/yuuki/hostping/internal/logging"
-	"github.com/yuuki/hostping/internal/zigprobe"
+	"github.com/yuuki/hostping/internal/sim"
 )
 
 func main() {
@@ -48,10 +48,10 @@ func main() {
 	case "version":
 		fmt.Println(agent.BuildInfo().Line("hostpingctl"))
 	case "eq":
-		lat := zigprobe.SimLatency(400, 600, 128*1024, 200_000_000_000)
+		lat := sim.LatencyNs(400, 600, 128*1024, 200_000_000_000)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(map[string]any{"large_msg_latency_ns": lat, "via": "zig C ABI"})
+		_ = enc.Encode(map[string]any{"large_msg_latency_ns": lat, "via": "go"})
 	default:
 		usage()
 		os.Exit(2)

@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/mutual"
-	"github.com/yuuki/hostping/internal/sim"
-	"github.com/yuuki/hostping/internal/topology"
 )
 
 // A missing RDMA device is a setup failure, not evidence that the RoCE path
@@ -25,27 +24,6 @@ func TestMutualMissingDeviceIsNoDevice(t *testing.T) {
 	}
 	if !errors.Is(err, model.ErrNoDevice) {
 		t.Fatalf("want ErrNoDevice, got %v", err)
-	}
-}
-
-// A connectivity-class failure is still a measurement, not an error: the pair
-// must stay in the report so the analyzer can diagnose it.
-func TestMutualConnectFailureIsAMeasurement(t *testing.T) {
-	g := topology.Fig2()
-	w := sim.New(g)
-	if err := w.ApplyFault("connect_fail:rnic0"); err != nil {
-		t.Fatal(err)
-	}
-	p := SimProber{Prober: Prober{Iters: 1, TimeoutMS: 200}, World: w, Graph: g}
-	m, err := p.Mutual(context.Background(), g.RNICs[0], g.RNICs[1])
-	if err != nil {
-		t.Fatalf("connect failure must be a measurement, got error %v", err)
-	}
-	if m.Connected {
-		t.Fatalf("want Connected=false, got %+v", m)
-	}
-	if m.LossRatio != 1 {
-		t.Fatalf("want LossRatio=1, got %+v", m)
 	}
 }
 
@@ -67,22 +45,19 @@ func TestMutualNoRouteIsAMeasurement(t *testing.T) {
 	}
 }
 
-// The mutual buffers are 4 KiB. A larger payload is a bad argument, reported as
-// an error, never as a measured "not connected" pair; the 1-byte default and the
-// 4 KiB maximum both measure normally.
+// The mutual buffers are 4 KiB. A larger payload is a bad argument, reported
+// before any device is opened, never a measured "not connected" pair. The
+// 1-byte default and the 4 KiB maximum pass the check and fail on the device.
 func TestMutualMsgSizeBound(t *testing.T) {
-	g := topology.Fig2()
-	w := sim.New(g)
+	a, b := model.RNIC{ID: "rnic0", Device: "hostping_absent0"}, model.RNIC{ID: "rnic1", Device: "hostping_absent1"}
 	for _, size := range []uint32{0, 1, 4096} {
-		p := SimProber{Prober: Prober{Iters: 4, TimeoutMS: 200, MutualMsg: size}, World: w, Graph: g}
-		m, err := p.Mutual(context.Background(), g.RNICs[0], g.RNICs[1])
-		if err != nil || !m.Connected || m.RTTnsP50 == 0 {
-			t.Fatalf("MutualMsg=%d: m=%+v err=%v", size, m, err)
+		m, err := Prober{Iters: 4, TimeoutMS: 200, MutualMsg: size}.Mutual(context.Background(), a, b)
+		if !errors.Is(err, model.ErrNoDevice) {
+			t.Errorf("MutualMsg=%d: m=%+v err=%v, want ErrNoDevice", size, m, err)
 		}
 	}
-	p := SimProber{Prober: Prober{Iters: 4, TimeoutMS: 200, MutualMsg: 4097}, World: w, Graph: g}
-	m, err := p.Mutual(context.Background(), g.RNICs[0], g.RNICs[1])
-	if !errors.Is(err, model.ErrProbe) {
+	m, err := Prober{Iters: 4, TimeoutMS: 200, MutualMsg: 4097}.Mutual(context.Background(), a, b)
+	if !errors.Is(err, model.ErrProbe) || !strings.Contains(err.Error(), "msg_size exceeds") {
 		t.Fatalf("MutualMsg=4097 must be ErrProbe, got m=%+v err=%v", m, err)
 	}
 }

@@ -17,7 +17,7 @@ import (
 )
 
 // Prober calls the Zig C ABI on hardware (ibverbs). It has no simulated
-// mode: the --sim world is probed with SimProber.
+// mode: the --sim world is probed with sim.Prober, which never enters Zig.
 type Prober struct {
 	// Iters is the loopback probe's WRITE pairs; 0 means 512.
 	Iters     uint32
@@ -26,7 +26,7 @@ type Prober struct {
 	MutualIters uint32
 	// MemWarmup is --mem-warmup: how long a host-memory loopback probe
 	// writes its buffers before the timed iterations. 0 is off; GPU
-	// endpoints and the simulator ignore it.
+	// endpoints ignore it.
 	MemWarmup time.Duration
 	// MutualMsg is the mutual probe's UD SEND payload in bytes; 0 means 1 B,
 	// the ToN'24 size. The Zig probe's buffers hold at most 4096 B, and a UD
@@ -36,8 +36,7 @@ type Prober struct {
 	// it counts as a timeout; 0 means 500 ms, ToN'24 §IV-A-2. It is separate
 	// from TimeoutMS, which bounds a whole loopback probe.
 	MutualTimeoutMS uint32
-	// MutualTransport picks the live probe: rc (the zero value's default) or
-	// ud. The simulator ignores it.
+	// MutualTransport picks the probe: rc (the zero value's default) or ud.
 	MutualTransport model.MutualTransport
 }
 
@@ -134,8 +133,13 @@ func (p Prober) Loopback(ctx context.Context, rnic model.RNIC, ep model.Endpoint
 func callLoopback(rnic model.RNIC, ep model.Endpoint, req C.hostping_loopback_req) (model.PathMeasurement, error) {
 	var res C.hostping_loopback_res
 	rc := C.hostping_loopback(&req, &res)
+	return loopbackOutcome(rnic, ep, int(rc), &res)
+}
+
+// loopbackOutcome reads what hostping_loopback returned.
+func loopbackOutcome(rnic model.RNIC, ep model.Endpoint, rc int, res *C.hostping_loopback_res) (model.PathMeasurement, error) {
 	if rc != 0 {
-		err := mapProbeErr(int(rc), C.GoString(&res.err[0]))
+		err := mapProbeErr(rc, C.GoString(&res.err[0]))
 		if res.port_fault != 0 {
 			// The InfiniBand port answered no WRITE in any addressing mode:
 			// the engine stops probing this RNIC for the rest of the run.
@@ -143,7 +147,7 @@ func callLoopback(rnic model.RNIC, ep model.Endpoint, req C.hostping_loopback_re
 		}
 		return model.PathMeasurement{}, err
 	}
-	return loopbackResult(rnic, ep, &res), nil
+	return loopbackResult(rnic, ep, res), nil
 }
 
 func loopbackResult(rnic model.RNIC, ep model.Endpoint, res *C.hostping_loopback_res) model.PathMeasurement {
@@ -205,19 +209,22 @@ func (p Prober) Mutual(ctx context.Context, src, dst model.RNIC) (model.MutualMe
 func callMutual(src, dst model.RNIC, req C.hostping_mutual_req) (model.MutualMeasurement, error) {
 	var res C.hostping_mutual_res
 	rc := C.hostping_mutual(&req, &res)
+	return mutualOutcome(src, dst, int(rc), &res)
+}
+
+// mutualOutcome reads what hostping_mutual returned.
+func mutualOutcome(src, dst model.RNIC, rc int, res *C.hostping_mutual_res) (model.MutualMeasurement, error) {
 	if rc != 0 {
 		// Only a connectivity-class failure is a real "these two RNICs cannot
 		// reach each other" measurement. Setup failures (missing device, no
 		// GID, allocation) become errors so the engine can skip the pair.
-		if connectivityRC(int(rc)) && res.connected == 0 {
-			m := model.MutualMeasurement{Src: src.ID, Dst: dst.ID, Connected: false, LossRatio: 1, Reliable: res.reliable != 0}
-			if m.Reliable {
-				// Not the simulator's: its failure is injected.
-				m.Error = C.GoString(&res.err[0])
-			}
-			return m, nil
+		if connectivityRC(rc) && res.connected == 0 {
+			return model.MutualMeasurement{
+				Src: src.ID, Dst: dst.ID, Connected: false, LossRatio: 1,
+				Reliable: res.reliable != 0, Error: C.GoString(&res.err[0]),
+			}, nil
 		}
-		return model.MutualMeasurement{}, mapProbeErr(int(rc), C.GoString(&res.err[0]))
+		return model.MutualMeasurement{}, mapProbeErr(rc, C.GoString(&res.err[0]))
 	}
 	return model.MutualMeasurement{
 		Src:       src.ID,
@@ -320,8 +327,83 @@ func mutualReqTransport(p Prober, src, dst model.RNIC) string {
 	return fmt.Sprintf("unknown(%d)", int(req.transport))
 }
 
-func SimLatency(tproc, host, size, bw uint64) uint64 {
-	return uint64(C.hostping_sim_latency_ns(C.uint64_t(tproc), C.uint64_t(host), C.uint64_t(size), C.uint64_t(bw)))
+// mutualReqABISize is the C ABI size of hostping_mutual_req.
+func mutualReqABISize() int {
+	return int(unsafe.Sizeof(C.hostping_mutual_req{}))
+}
+
+// cLoopbackRes and cMutualRes are the result fields a test gives the C structs
+// of fakeLoopback and fakeMutual: these stand in for the library's answer, so
+// that the conversion to Go is tested without RDMA hardware. Kept out of
+// *_test.go for the same reason as loopbackReqABISize.
+type cLoopbackRes struct {
+	rc                                      int
+	err                                     string
+	smallP50, smallP99, largeP50, bandwidth uint64
+	gpuAlloc, mrReg, qpSetup, memWarmup     uint64
+	addrMode                                string // a model.Addr* value
+	port, lid                               uint32
+	portFault                               bool
+}
+
+type cMutualRes struct {
+	rc                  int
+	err                 string
+	p50, p99            uint64
+	sent, recvd         uint32
+	connected, reliable bool
+}
+
+func fakeLoopback(rnic model.RNIC, ep model.Endpoint, r cLoopbackRes) (model.PathMeasurement, error) {
+	var res C.hostping_loopback_res
+	res.rc = C.int32_t(r.rc)
+	cerr(&res.err, r.err)
+	res.small_lat_ns_p50 = C.uint64_t(r.smallP50)
+	res.small_lat_ns_p99 = C.uint64_t(r.smallP99)
+	res.large_lat_ns_p50 = C.uint64_t(r.largeP50)
+	res.bandwidth_bps = C.uint64_t(r.bandwidth)
+	res.gpu_alloc_ns = C.uint64_t(r.gpuAlloc)
+	res.mr_reg_ns = C.uint64_t(r.mrReg)
+	res.qp_setup_ns = C.uint64_t(r.qpSetup)
+	res.mem_warmup_ns = C.uint64_t(r.memWarmup)
+	switch r.addrMode {
+	case model.AddrRoCEv2GID:
+		res.addr_mode = C.HOSTPING_ADDR_ROCEV2_GID
+	case model.AddrIBLID:
+		res.addr_mode = C.HOSTPING_ADDR_IB_LID
+	case model.AddrIBLIDGRH:
+		res.addr_mode = C.HOSTPING_ADDR_IB_LID_GRH
+	}
+	res.port_num = C.uint32_t(r.port)
+	res.lid = C.uint32_t(r.lid)
+	if r.portFault {
+		res.port_fault = 1
+	}
+	return loopbackOutcome(rnic, ep, r.rc, &res)
+}
+
+func fakeMutual(src, dst model.RNIC, r cMutualRes) (model.MutualMeasurement, error) {
+	var res C.hostping_mutual_res
+	res.rc = C.int32_t(r.rc)
+	cerr(&res.err, r.err)
+	res.rtt_ns_p50 = C.uint64_t(r.p50)
+	res.rtt_ns_p99 = C.uint64_t(r.p99)
+	res.sent = C.uint32_t(r.sent)
+	res.recvd = C.uint32_t(r.recvd)
+	if r.connected {
+		res.connected = 1
+	}
+	if r.reliable {
+		res.reliable = 1
+	}
+	return mutualOutcome(src, dst, r.rc, &res)
+}
+
+// cerr writes s, which must leave room for the final NUL, to an err field.
+func cerr(dst *[C.HOSTPING_ERR_LEN]C.char, s string) {
+	for i := range len(s) {
+		dst[i] = C.char(s[i])
+	}
 }
 
 // Live hardware sampling is monitor.SysfsSampler: nothing this package reads

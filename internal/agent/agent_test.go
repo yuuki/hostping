@@ -16,6 +16,8 @@ import (
 	"github.com/yuuki/hostping/internal/config"
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/monitor"
+	"github.com/yuuki/hostping/internal/sim"
+	"github.com/yuuki/hostping/internal/topology"
 	"github.com/yuuki/hostping/internal/zigprobe"
 )
 
@@ -148,22 +150,57 @@ func logged(t *testing.T, rep model.Report) string {
 // --mutual-msg is plumbed from the config into the prober the engine uses.
 func TestNewProberCarriesMutualMsg(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.Sim = true
 	cfg.MutualMsgBytes = 7
-	g, err := LoadGraph(cfg)
+	p, w, err := NewProber(cfg, topology.Fig2())
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, _, err := NewProber(cfg, g)
+	zp, ok := p.(zigprobe.Prober)
+	if !ok || w != nil {
+		t.Fatalf("live prober is %T with world %v, want zigprobe.Prober and none", p, w)
+	}
+	if zp.MutualMsg != 7 {
+		t.Fatalf("MutualMsg = %d, want 7", zp.MutualMsg)
+	}
+}
+
+// --sim is probed in Go, never through the probe library, and --mutual-iters
+// reaches it.
+func TestNewProberSim(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Sim = true
+	cfg.MutualIters = 100
+	p, w, err := NewProber(cfg, topology.Fig2())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp, ok := p.(zigprobe.SimProber)
-	if !ok {
-		t.Fatalf("prober is %T, want zigprobe.SimProber", p)
+	sp, ok := p.(sim.Prober)
+	if !ok || w == nil || sp.World != w {
+		t.Fatalf("prober is %T with world %v, want sim.Prober over it", p, w)
 	}
-	if sp.Prober.MutualMsg != 7 {
-		t.Fatalf("SimProber.Prober.MutualMsg = %d, want 7", sp.Prober.MutualMsg)
+	if sp.MutualIters != 100 {
+		t.Fatalf("MutualIters = %d, want 100", sp.MutualIters)
+	}
+}
+
+// A topology file can describe a path without any bandwidth. --sim refuses it
+// by name instead of making up a reading.
+func TestNewProberSimRejectsPathWithoutBandwidth(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Sim = true
+	g := topology.Fig2()
+	for i := range g.RNICs {
+		g.RNICs[i].LineRate = 0
+	}
+	if _, _, err := NewProber(cfg, g); err != nil {
+		t.Fatalf("every link has a capacity: %v", err)
+	}
+	for i := range g.Links {
+		g.Links[i].CapacityBPS = 0
+	}
+	_, _, err := NewProber(cfg, g)
+	if err == nil || !strings.Contains(err.Error(), "--sim: path rnic0 -> ") {
+		t.Fatalf("err = %v, want the path without bandwidth", err)
 	}
 }
 
