@@ -28,8 +28,3 @@ root = "Main.Replay"
 [[lean_exe]]
 name = "explore"
 root = "Main.Explore"
-
-# Prints state graphs for scripts/lean/parity.py. Goes away with Quint.
-[[lean_exe]]
-name = "parity"
-root = "Main.Parity"

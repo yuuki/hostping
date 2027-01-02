@@ -95,10 +95,6 @@ jobs:
       - name: make test-race
         run: make test-race
 
-      # The script that runs the model checkers; models.yml runs the checks.
-      - name: make test-scripts
-        run: make test-scripts
-
       - name: make bin
         run: make bin
 

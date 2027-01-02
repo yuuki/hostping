@@ -19,7 +19,7 @@
 ## Before opening a pull request
 - `make check`; also parsers or fuzz targets → `make test-fuzz FUZZTIME=30s`; packaging, glibc baseline or Dockerfile → `make docker-dist VERSION=X.Y.Z`.
 - A contract changed on purpose → regenerate its golden files with `-update`, review the diff, update `docs/` and the `CHANGELOG.md`.
-- `internal/agent/{passive,idlehold,persist}.go` or the order of steps in `daemon.tick`, `zig/src/collective.zig`, or a model in `specs/` → `make test-quint` and `make test-mbt` (`specs/README.md`); a changed model also needs `make update-mbt-traces`. Never weaken a property to make a check pass.
+- `internal/agent/{passive,idlehold,persist}.go` or the order of steps in `daemon.tick`, `zig/src/collective.zig`, or anything in `lean/` → `make test-lean` and `make test-traces` (`lean/README.md`); changed behavior also needs its model changed, the proofs repaired and `make update-traces`. Never weaken a model, a property or an assumption to make a proof or a check pass.
 - `zig/src/verbs_linux.zig` or a live probe path → run it on RDMA hardware (CI never does) and state in the PR what ran where.
 
 ## Git conventions

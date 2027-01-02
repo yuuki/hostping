@@ -7,19 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	quintconnect "github.com/senna-lang/quint-connect-go"
-	"github.com/senna-lang/quint-connect-go/mbt"
-
 	"github.com/yuuki/hostping/internal/config"
 	"github.com/yuuki/hostping/internal/engine"
-	"github.com/yuuki/hostping/internal/mbttest"
 	"github.com/yuuki/hostping/internal/model"
 	"github.com/yuuki/hostping/internal/monitor"
 	"github.com/yuuki/hostping/internal/sim"
@@ -27,46 +25,46 @@ import (
 	"github.com/yuuki/hostping/internal/topology"
 )
 
-// Model-based test of the streaks across idle-mode runs, discards and restarts:
-// executions of the Quint model specs/idle_run.qnt are replayed against the
-// daemon's tick, its state file and its monitor, and their state is compared with
-// the model's after every step. See specs/README.md.
+// Traces of the streaks across idle-mode runs, discards and restarts, for the
+// model lean/Hostping/IdleRun. See trace_test.go.
 //
 // The daemon runs on the simulated host and the fake clock of testing/synctest.
 // The execution chooses what a poll finds, what a run reads of one memory link,
 // and when the daemon stops, is killed, and starts again.
 
-var idleRunSuite = mbttest.Suite{
-	Model:     "../../specs/idle_run.qnt",
-	Dir:       "testdata/idle_run",
-	Observe:   []string{"up", "streak", "held", "file", "written"},
-	Instances: []mbttest.Instance{{Name: "replayed", Situations: idleRunSituations}},
-	Replay: func(t *testing.T, _ mbttest.Instance, opts mbt.Options) map[string]int {
+var idleRunTraces = traceSuite[idleRunAction]{
+	name: "idle_run",
+	header: struct {
+		Model    string `json:"model"`
+		Flap     int    `json:"flap"`
+		Interval int    `json:"interval"`
+	}{"idle_run", idleRunFlap, idleRunInterval},
+	situations: idleRunSituations,
+	start: func(t *testing.T, dir string, seen map[string]int) traceDriver[idleRunAction] {
+		return newIdleRunDriver(t, dir, seen)
+	},
+	bubble: func(t *testing.T, f func(*testing.T)) {
 		t.Helper()
-		seen := map[string]int{}
-		dir := t.TempDir()
-		synctest.Test(t, func(t *testing.T) {
-			n := 0
-			mbt.Run(t, func() quintconnect.Driver {
-				n++
-				return newIdleRunDriver(t, filepath.Join(dir, fmt.Sprint(n)), seen)
-			}, opts)
-		})
-		return seen
+		synctest.Test(t, f)
 	},
 }
 
-// TestIdleRunTraces replays the committed executions of the model.
-func TestIdleRunTraces(t *testing.T) { idleRunSuite.TestTraces(t) }
+// TestIdleRunTraces runs the committed executions again.
+func TestIdleRunTraces(t *testing.T) { idleRunTraces.testCommitted(t) }
 
-// TestIdleRunModel samples fresh executions (make test-mbt).
-func TestIdleRunModel(t *testing.T) { idleRunSuite.TestModel(t) }
+// TestIdleRunRandomTraces records new ones (make test-traces).
+func TestIdleRunRandomTraces(t *testing.T) { idleRunTraces.testRandom(t) }
 
-// TestUpdateIdleRunTraces chooses the committed executions anew (make
-// update-mbt-traces).
-func TestUpdateIdleRunTraces(t *testing.T) { idleRunSuite.Update(t) }
+// idleRunAction is one tick, or the end or the start of the daemon.
+type idleRunAction struct {
+	Kind    string `json:"kind"`              // tick, stop, crash, start, down
+	Poll    string `json:"poll,omitempty"`    // fails, host_idle, host_busy, host_unknown
+	Alarm   bool   `json:"alarm"`             // an engine run is asked for
+	Reading string `json:"reading,omitempty"` // gray, clean, untested, run_fails
+	Reboot  bool   `json:"reboot"`
+}
 
-// The constants of the instance "replayed".
+// The sizes of the executions.
 const (
 	idleRunTick     = time.Minute
 	idleRunFlap     = 3
@@ -109,18 +107,17 @@ type readingProber struct {
 
 func (p readingProber) Loopback(ctx context.Context, n model.RNIC, ep model.Endpoint, small, large uint32) (model.PathMeasurement, error) {
 	switch {
-	case *p.reading == "RunFails":
+	case *p.reading == "run_fails":
 		return failingProber{}.Loopback(ctx, n, ep, small, large)
-	case *p.reading == "Untested" && (n.ID == "rnic0" || ep.RootPort == "rp.0" || ep.ID == "mem0"):
+	case *p.reading == "untested" && (n.ID == "rnic0" || ep.RootPort == "rp.0" || ep.ID == "mem0"):
 		// No path that crosses one of the links is measured.
 		return model.PathMeasurement{}, model.ErrNoDevice
 	}
-	polluted := *p.reading == "Gray"
+	polluted := *p.reading == "gray"
 	return pollutedProber{Prober: p.Prober, polluted: &polluted}.Loopback(ctx, n, ep, small, large)
 }
 
 type idleRunDriver struct {
-	t    *testing.T
 	cfg  config.Config
 	seen map[string]int
 
@@ -150,7 +147,11 @@ func newIdleRunDriver(t *testing.T, dir string, seen map[string]int) *idleRunDri
 	cfg.FlapWindow, cfg.IdleInterval = idleRunFlap, idleRunInterval*idleRunTick
 	// The alarm starts a run whenever the execution says so.
 	cfg.BusyCooldown, cfg.MutualWindow, cfg.BusyInterval = 0, 0, 0
-	return &idleRunDriver{t: t, cfg: cfg, seen: seen}
+	r := &idleRunDriver{cfg: cfg, seen: seen}
+	if err := r.start(); err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // start builds a daemon as Run does, over the state directory of the execution.
@@ -177,29 +178,54 @@ func (r *idleRunDriver) start() error {
 	return nil
 }
 
-// Step implements quintconnect.Driver.
-func (r *idleRunDriver) Step(action string, picks map[string]quintconnect.Value) error {
+// next chooses an idle host and a gray link more often, so that streaks grow.
+func (r *idleRunDriver) next(rng *rand.Rand) idleRunAction {
+	if r.d == nil {
+		switch rng.IntN(3) {
+		case 0:
+			return idleRunAction{Kind: "start"}
+		case 1:
+			return idleRunAction{Kind: "start", Reboot: coin(rng)}
+		default:
+			return idleRunAction{Kind: "down"}
+		}
+	}
+	switch n := rng.IntN(10); {
+	case n < 5:
+		return idleRunAction{Kind: "tick", Poll: "host_idle", Alarm: coin(rng), Reading: "gray"}
+	case n < 8:
+		return idleRunAction{
+			Kind: "tick", Poll: pick(rng, "fails", "host_idle", "host_busy", "host_unknown"), Alarm: coin(rng),
+			Reading: pick(rng, "gray", "clean", "untested", "run_fails"),
+		}
+	case n == 8:
+		return idleRunAction{Kind: "stop"}
+	default:
+		return idleRunAction{Kind: "crash"}
+	}
+}
+
+func (r *idleRunDriver) step(a *idleRunAction) error {
 	r.written = nil
-	switch action {
-	case "init":
-		return r.start()
-	case "daemonTick", "idleTick", "likelyTick":
-		return r.tick(picks)
-	case "stopDaemon":
+	if (r.d == nil) != (a.Kind == "start" || a.Kind == "down") {
+		return fmt.Errorf("%s: the daemon is up: %v", a.Kind, r.d != nil)
+	}
+	switch a.Kind {
+	case "tick":
+		return r.tick(*a)
+	case "stop":
 		if r.d.pending.held {
 			r.seen["stopped with a report held"]++
 		}
 		r.d.ps.shutdown(r.d.eng, &r.d.pending)
 		r.d = nil
-	case "crashDaemon":
+	case "crash":
 		if r.d.pending.held {
 			r.seen["killed with a report held"]++
 		}
 		r.d = nil
-	case "startDaemon":
-		if reboot, ok := picks["reboot"].AsBool(); !ok {
-			return fmt.Errorf("%s: incomplete picks %v", action, picks)
-		} else if reboot {
+	case "start":
+		if a.Reboot {
 			r.boot++
 		}
 		if err := r.start(); err != nil {
@@ -217,29 +243,24 @@ func (r *idleRunDriver) Step(action string, picks map[string]quintconnect.Value)
 		if r.logs.has("more than --flap-window") {
 			r.seen["file too old"]++
 		}
-	case "stayDown":
+	case "down":
 		time.Sleep(idleRunTick)
 	default:
-		return fmt.Errorf("unknown action %q", action)
+		return unknownName("kind", a.Kind)
 	}
 	return nil
 }
 
-func (r *idleRunDriver) tick(picks map[string]quintconnect.Value) error {
-	poll, err := mbttest.Tag(picks, "poll")
-	if err != nil {
-		return err
+func (r *idleRunDriver) tick(a idleRunAction) error {
+	if !slices.Contains([]string{"fails", "host_idle", "host_busy", "host_unknown"}, a.Poll) {
+		return unknownName("poll", a.Poll)
 	}
-	if r.reading, err = mbttest.Tag(picks, "reading"); err != nil {
-		return err
+	if !slices.Contains([]string{"gray", "clean", "untested", "run_fails"}, a.Reading) {
+		return unknownName("reading", a.Reading)
 	}
-	var ok bool
-	if r.alarm, ok = picks["alarm"].AsBool(); !ok {
-		return fmt.Errorf("incomplete picks %v", picks)
-	}
-	r.fail = poll == "PollFails"
+	r.alarm, r.reading, r.fail = a.Alarm, a.Reading, a.Poll == "fails"
 	for i := range r.gpus {
-		r.gpus[i].Idle, r.gpus[i].Unknown = poll == "HostIdle", poll == "HostUnknown"
+		r.gpus[i].Idle, r.gpus[i].Unknown = a.Poll == "host_idle", a.Poll == "host_unknown"
 	}
 	before, grayBefore := r.d.pending, r.d.eng.Gray[idleRunLinks[0]]
 	time.Sleep(idleRunTick)
@@ -257,7 +278,7 @@ func (r *idleRunDriver) tick(picks map[string]quintconnect.Value) error {
 		r.written = append(r.written, rep)
 	}
 	r.out.Reset()
-	r.note(poll, before, grayBefore)
+	r.note(a.Poll, before, grayBefore)
 	return nil
 }
 
@@ -270,7 +291,7 @@ func (r *idleRunDriver) note(poll string, before idleHold, grayBefore int) {
 		if idle {
 			r.seen["idle report confirmed"]++
 		}
-		if !idle && r.d.eng.Gray[idleRunLinks[0]] == grayBefore && r.reading != "Gray" {
+		if !idle && r.d.eng.Gray[idleRunLinks[0]] == grayBefore && r.reading != "gray" {
 			r.seen["busy run that changes no streak"]++
 		}
 		if rep.flapping() {
@@ -283,81 +304,89 @@ func (r *idleRunDriver) note(poll string, before idleHold, grayBefore int) {
 	}
 	if before.held && !confirmed && !h.held && grayBefore > before.streaks.Gray[idleRunLinks[0]] {
 		switch poll {
-		case "HostBusy":
+		case "host_busy":
 			r.seen["gray run discarded on a busy host"]++
-		case "HostUnknown":
+		case "host_unknown":
 			r.seen["gray run discarded on an unclassified host"]++
 		}
 	}
 	if h.held && h.rep.Trigger == model.TriggerMutualTimeout {
 		r.seen["alarm run held"]++
 	}
-	if r.reading == "RunFails" && poll == "HostIdle" && r.alarm && !h.held {
+	if r.reading == "run_fails" && poll == "host_idle" && r.alarm && !h.held {
 		r.seen["failed run"]++
 	}
 }
 
-// Observe implements quintconnect.Driver.
-func (r *idleRunDriver) Observe() (map[string]quintconnect.Value, error) {
-	trigger, heldBefore, heldAge := "Idle", int64(0), int64(0)
-	var h idleHold
-	var streak int64
+type (
+	idleRunState struct {
+		Up      bool             `json:"up"`
+		Streak  int64            `json:"streak"`
+		Held    idleRunHeld      `json:"held"`
+		File    idleRunFile      `json:"file"`
+		Written []idleRunWritten `json:"written"`
+	}
+	idleRunHeld struct {
+		Held     bool   `json:"held"`
+		Trigger  string `json:"trigger"`
+		Before   int64  `json:"before"`
+		Flapping bool   `json:"flapping"`
+		Age      int64  `json:"age"`
+	}
+	idleRunFile struct {
+		Exists   bool  `json:"exists"`
+		ThisBoot bool  `json:"this_boot"`
+		Streak   int64 `json:"streak"`
+		Updated  int64 `json:"updated"`
+		LastIdle int64 `json:"last_idle"`
+	}
+	idleRunWritten struct {
+		Idle     bool `json:"idle"`
+		Flapping bool `json:"flapping"`
+	}
+)
+
+func (r *idleRunDriver) observe() (any, error) {
+	out := idleRunState{Up: r.d != nil, Held: idleRunHeld{Trigger: "idle"}, Written: []idleRunWritten{}}
+	var err error
 	if r.d != nil {
-		h = r.d.pending
-		var err error
-		if streak, err = idleRunStreak(r.d.eng.Gray); err != nil {
+		if out.Streak, err = idleRunStreak(r.d.eng.Gray); err != nil {
 			return nil, err
 		}
-		if h.held {
+		if h := r.d.pending; h.held {
+			out.Held = idleRunHeld{Held: true, Trigger: "idle", Flapping: hasFlapping(h.rep), Age: idleRunAge(runEnd(h.rep))}
 			if h.rep.Trigger != model.TriggerIdle {
-				trigger = "Alarm"
+				out.Held.Trigger = "alarm"
 			}
-			if heldBefore, err = idleRunStreak(h.streaks.Gray); err != nil {
+			if out.Held.Before, err = idleRunStreak(h.streaks.Gray); err != nil {
 				return nil, err
 			}
-			heldAge = idleRunAge(runEnd(h.rep))
 		}
 	}
-	var written []quintconnect.Value
 	for _, rep := range r.written {
-		written = append(written, quintconnect.Record(map[string]quintconnect.Value{
-			"idle": quintconnect.Bool(rep.Mode == model.ModeIdle), "flapping": quintconnect.Bool(rep.flapping()),
-		}))
+		out.Written = append(out.Written, idleRunWritten{Idle: rep.Mode == model.ModeIdle, Flapping: rep.flapping()})
 	}
-	file, err := r.file()
-	if err != nil {
-		return nil, err
-	}
-	return map[string]quintconnect.Value{
-		"up": quintconnect.Bool(r.d != nil), "streak": quintconnect.Int64(streak),
-		"held": quintconnect.Record(map[string]quintconnect.Value{
-			"held": quintconnect.Bool(h.held), "trigger": mbttest.Variant(trigger), "before": quintconnect.Int64(heldBefore),
-			"flapping": quintconnect.Bool(h.held && hasFlapping(h.rep)), "age": quintconnect.Int64(heldAge),
-		}),
-		"file": file, "written": quintconnect.List(written...),
-	}, nil
+	out.File, err = r.file()
+	return out, err
 }
 
 // file is the state file on disk.
-func (r *idleRunDriver) file() (quintconnect.Value, error) {
-	f := state.File{BootID: fmt.Sprintf("boot-%d", r.boot)}
+func (r *idleRunDriver) file() (idleRunFile, error) {
+	boot := fmt.Sprintf("boot-%d", r.boot)
+	f := state.File{BootID: boot}
 	b, err := os.ReadFile(filepath.Join(r.cfg.StateDir, state.FileName))
 	exists := err == nil
 	if exists {
 		err = json.Unmarshal(b, &f)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return quintconnect.Value{}, err
+		return idleRunFile{}, err
 	}
 	streak, err := idleRunStreak(f.Gray)
-	if err != nil {
-		return quintconnect.Value{}, err
-	}
-	return quintconnect.Record(map[string]quintconnect.Value{
-		"exists": quintconnect.Bool(exists), "thisBoot": quintconnect.Bool(f.BootID == fmt.Sprintf("boot-%d", r.boot)),
-		"streak":  quintconnect.Int64(streak),
-		"updated": quintconnect.Int64(idleRunAge(f.GrayUpdatedAt)), "lastIdle": quintconnect.Int64(idleRunAge(f.LastIdleEnd)),
-	}), nil
+	return idleRunFile{
+		Exists: exists, ThisBoot: f.BootID == boot, Streak: streak,
+		Updated: idleRunAge(f.GrayUpdatedAt), LastIdle: idleRunAge(f.LastIdleEnd),
+	}, err
 }
 
 // idleRunAge is the ticks since at, up to the age that is too old to matter,

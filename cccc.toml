@@ -6,8 +6,6 @@
 # sources would skew the distribution.
 exclude = [
   "*_test.go",       # Go tests
-  "**/mbttest/**",   # helpers of the model-based tests
-  "scripts/**",      # the runner of the model checkers
   "**/testdata/**",  # test fixtures
   "vendor/**",       # vendored Go modules (go mod vendor)
 ]

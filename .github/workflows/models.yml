@@ -1,22 +1,20 @@
 name: Models
 
-# The formal models in specs/ (specs/README.md). Every pull request replays their
-# committed executions as ordinary Go tests (CI); this workflow checks the
-# models themselves and samples new executions, when one of them, the tools
-# or the code they describe changes.
+# The formal models in lean/ (lean/README.md). Every pull request compares the
+# code with their committed executions as part of the ordinary tests (CI); this
+# workflow checks the proofs, and replays new random executions of the code in the
+# models, when one of them or the code they describe changes.
 on:
   pull_request:
     paths:
-      - 'specs/**'
-      - 'scripts/quint/**'
-      - 'internal/mbttest/**'
-      - 'internal/agent/**'
-      - 'internal/monitor/**'
-      - 'internal/state/**'
+      - 'lean/**'
+      - 'internal/**'
+      - 'zig/**'
+      - 'go.mod'
       - 'Makefile'
       - '.github/workflows/models.yml'
   workflow_dispatch:
-  # Weekly, for the executions that other runs did not sample.
+  # Weekly, for the executions that other runs did not record.
   schedule:
     - cron: '52 12 * * 1'
 
@@ -28,41 +26,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Model-check every model in specs/ (make test-quint), each in a job of its
-  # own.
-  quint:
-    name: Quint (${{ matrix.model }})
+  lean:
+    name: Proofs and traces
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        model: [passive_events, idle_run, collective_round]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      # Node.js and Java 21 come with the runner image; its default Java can
-      # be older, and the pinned Apalache release needs 21.
-      - name: make test-quint
+      # The version is that of lean/lean-toolchain; the digest belongs to it.
+      # No Lake cache: the proofs are built and checked from nothing.
+      - name: Install Lean
         env:
-          MODEL: ${{ matrix.model }}
+          LEAN_SHA256: 2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb
         run: |
-          export JAVA_HOME="${JAVA_HOME_21_X64:?no Java 21 on this runner image}"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          make test-quint QUINT_ONLY="$MODEL.qnt"
+          version="$(sed 's/.*://' lean/lean-toolchain)"
+          name="lean-${version#v}-linux"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/lean.tar.zst" \
+            "https://releases.lean-lang.org/lean4/$version/$name.tar.zst"
+          echo "$LEAN_SHA256  $RUNNER_TEMP/lean.tar.zst" | sha256sum --check
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
 
-  # Replay random executions of the models against the daemon loop.
-  # The log has the seed; QUINT_SEED=<seed> make test-mbt repeats the run.
-  mbt:
-    name: Model-based tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
+      - name: make test-lean
+        run: make test-lean
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -78,6 +66,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libibverbs-dev
 
-      # Node.js, for Quint, comes with the runner image.
-      - name: make test-mbt
-        run: make test-mbt
+      # The log has the seed; make test-traces TRACE_SEED=<seed> repeats the run.
+      - name: make test-traces
+        run: make test-traces

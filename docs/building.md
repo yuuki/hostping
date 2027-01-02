@@ -120,7 +120,7 @@ and run `make complexity`, which ranks the most complex functions.
 or Docker: golangci-lint (with gofmt and staticcheck), `go vet`,
 `go mod tidy -diff`, `zig fmt --check`, actionlint and zizmor on the
 workflows, the coverage of `.github/workflows/actions.lock` (`make lock-actions`
-updates it after a `uses:` line changed), the tests of `scripts/quint` (Python 3.11 or later), and `zig build test` plus the Go tests with `-race`. `make test-fuzz`,
+updates it after a `uses:` line changed), and `zig build test` plus the Go tests with `-race`. `make test-fuzz`,
 `make bench` and `make vuln` run the fuzz targets, the benchmarks and
 govulncheck; `make help` lists every target. [AGENTS.md](../AGENTS.md) says
 which extra checks a change needs; [CONTRIBUTING.md](../CONTRIBUTING.md) is
@@ -128,12 +128,13 @@ the short version.
 
 ## Formal models
 
-[specs/](../specs/README.md) has formal models of three parts that depend on
-the order of events: the two reports of an uncorrectable PCIe error, the
-streaks across idle runs and restarts, and the synchronization of a collective
-round. `make test` replays committed executions of the first two against the
-daemon loop and needs no extra tool. `make test-quint` checks the models and
-needs Node.js 20, Java 21 and Python 3.12; `make test-mbt` replays new random
-executions and needs Node.js 20 and Python 3.12. CI (`models.yml`) runs both on
-pull requests that change the models or the code they describe, every week, and
-when the workflow is started by hand.
+[lean/](../lean/README.md) has formal models of three parts that depend on the
+order of events, and proofs of their properties: the two reports of an
+uncorrectable PCIe error, the streaks across idle runs and restarts, and the
+synchronization of a collective round. `make test` compares the code with committed
+executions and needs no extra tool. The other checks need Lean 4, which
+[elan](https://github.com/leanprover/elan) installs at the version in
+`lean/lean-toolchain`. `make test-lean` checks the proofs, and `make test-traces`
+records new random executions of the code and replays them in the models. CI
+(`models.yml`) runs both on pull requests that change the models or the code they
+describe, every week, and when the workflow is started by hand.
