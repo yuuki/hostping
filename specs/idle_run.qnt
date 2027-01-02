@@ -76,6 +76,7 @@ module idle_run {
   const STOP_COUNTS_RUN: bool  // which still counts for the idle cadence
   const CHECK_BOOT: bool       // a file of an earlier boot is not restored
   const CHECK_AGE: bool        // nor one whose last run is more than FLAP intervals old
+  const CHECK_IDLE: bool       // a clean poll only confirms a run when the host is idle
 
   // ------------------------------------------------------------- the daemon
 
@@ -110,10 +111,12 @@ module idle_run {
     if (not(s.held.held) or (SKIP_BASELINE and s.rebaseline)) s
     else {
       val h = s.held
-      val confirmed = poll == HostIdle
+      val confirmed = poll == HostIdle or not(CHECK_IDLE)
+      // Of the property, not of the daemon.
+      val idleAfter = poll == HostIdle and not(s.rebaseline)
       val streak = if (confirmed or not(ROLL_BACK)) s.streak else h.before
       save({ ...s, held: NO_HELD, streak: streak,
-        evidence: if (confirmed) count(s.evidence, s.heldReading) else s.evidence,
+        evidence: if (idleAfter) count(s.evidence, s.heldReading) else s.evidence,
         written: if (confirmed) s.written.append({ idle: true, flapping: h.flapping }) else s.written,
         cur: { ...s.cur, streak: streak,
           updated: if (confirmed) h.age else s.cur.updated,
@@ -202,9 +205,9 @@ module idle_run {
     val t = tick(s, poll, alarm, reading, saveOk)
     // Without a hold, or with a verdict from the wrong poll, a report claims an idle
     // host that no clean poll has shown.
-    val unproven = s.held.held and s.rebaseline and not(t.held.held)
-    val unheld = t.written.foldl(0, (n, r) => if (r.idle) n + 1 else n) > (if (s.held.held) 1 else 0)
-    s' = { ...t, misjudged: s.misjudged or (t.written.length() > 0 and unproven) or unheld },
+    val idle = t.written.foldl(0, (n, r) => if (r.idle) n + 1 else n)
+    val proven = if (s.held.held and not(s.rebaseline) and poll == HostIdle) 1 else 0
+    s' = { ...t, misjudged: s.misjudged or idle > proven },
   }
   action stopDaemon(saveOk: bool): bool = all { s.up, saveOk or SAVES_FAIL, s' = stop(s, saveOk) }
   action crashDaemon = all { s.up, CRASHES, s' = crash(s) }
@@ -280,10 +283,12 @@ module idle_run {
   // Every idle-mode report was followed by a clean poll of an idle host.
   val IdleReportsAreConfirmed: bool = not(s.misjudged)
 
-  // What is restored is no older than FLAP idle intervals.
+  // The last run in a restored file is no older than FLAP idle intervals. That can be a
+  // discarded run, so the last one that counted for the streak can be older.
   val RestoredIsRecent: bool = s.restored <= MAX_AGE
 
-  // No restart within one boot pulls a scheduled idle run forward.
+  // No restart within one boot pulls a scheduled idle run forward, counted from the
+  // last one that measured. One that failed is not in the file.
   val IdleCadenceKept: bool = not(s.early)
 
   // --------------------------------------------------------------- liveness
@@ -315,28 +320,28 @@ module idle_run {
 module contract {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 // The daemon can also be killed at any time.
 module with_crashes {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = true, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 // The flap window of the daemon, for the model-based test.
 module replayed {
   import idle_run(FLAP = 3, INTERVAL = 3, CRASHES = true, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 // The contract without an assumption: the state file cannot always be written.
 module failing_saves {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = true, SAVES_FAIL = true, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 // Each of the following is the contract without one mechanism.
@@ -344,41 +349,47 @@ module failing_saves {
 module no_hold {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = false,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 module baseline_poll_decides {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = false, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 module no_rollback {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = false, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 module stop_keeps_held_streak {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = false, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 module stop_forgets_held_run {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = false,
-    CHECK_BOOT = true, CHECK_AGE = true).*
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 module any_boot {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = false, CHECK_AGE = true).*
+    CHECK_BOOT = false, CHECK_AGE = true, CHECK_IDLE = true).*
 }
 
 module any_age {
   import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
     SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
-    CHECK_BOOT = true, CHECK_AGE = false).*
+    CHECK_BOOT = true, CHECK_AGE = false, CHECK_IDLE = true).*
+}
+
+module any_host {
+  import idle_run(FLAP = 2, INTERVAL = 3, CRASHES = false, SAVES_FAIL = false, HOLD = true,
+    SKIP_BASELINE = true, ROLL_BACK = true, STOP_ROLLS_BACK = true, STOP_COUNTS_RUN = true,
+    CHECK_BOOT = true, CHECK_AGE = true, CHECK_IDLE = false).*
 }

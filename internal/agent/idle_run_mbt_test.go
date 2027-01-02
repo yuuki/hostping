@@ -97,7 +97,7 @@ var idleRunSituations = []string{
 	"idle report confirmed", "gray run discarded on a busy host", "gray run discarded on an unclassified host",
 	"alarm run held", "failed run", "failed poll while a report is held",
 	"stopped with a report held", "killed with a report held",
-	"streak restored", "file of an earlier boot", "file too old",
+	"streak restored", "streak restored at the age limit", "busy run that changes no streak", "file of an earlier boot", "file too old",
 }
 
 // readingProber is the simulated host on which a run reads the link as the
@@ -207,6 +207,9 @@ func (r *idleRunDriver) Step(action string, picks map[string]quintconnect.Value)
 		}
 		if len(r.d.eng.Gray) > 0 {
 			r.seen["streak restored"]++
+			if idleRunAge(r.d.ps.cur.LastTest()) == idleRunOld-1 {
+				r.seen["streak restored at the age limit"]++
+			}
 		}
 		if r.logs.has("rebooted") {
 			r.seen["file of an earlier boot"]++
@@ -266,6 +269,9 @@ func (r *idleRunDriver) note(poll string, before idleHold, grayBefore int) {
 		confirmed = confirmed || idle
 		if idle {
 			r.seen["idle report confirmed"]++
+		}
+		if !idle && r.d.eng.Gray[idleRunLinks[0]] == grayBefore && r.reading != "Gray" {
+			r.seen["busy run that changes no streak"]++
 		}
 		if rep.flapping() {
 			r.seen[fmt.Sprintf("%s report with a flapping link", rep.Mode)]++

@@ -66,8 +66,9 @@ module passive_events {
   const EVERY: int
   const HOLD_LIMIT: int
 
-  // Every report that is due is written. An assumption: a report that fails to be
-  // written counts as named, and is not retried.
+  // Every report that is due is written. An assumption: a passive report that fails to
+  // be written counts as named, and is not retried. (The report of an engine run that
+  // fails to be written does not count; the model does not tell the two apart.)
   const WRITES_SUCCEED: bool
 
   // Mechanisms of the contract. Each is true in the contract; without any one of
@@ -76,6 +77,9 @@ module passive_events {
   const KEEP_REPLACED: bool    // and so does one that a newer event replaced
   // A replaced event is repeated until two reports named it, not once.
   const COUNT_REPLACED: bool
+  // The report of a run that was held while a newer event came counts for the events
+  // that it names.
+  const COUNT_HELD: bool
   const MATCH_WINDOW: bool     // an engine run's report only counts for the event it was handed
   const LIMIT_HOLD: bool       // a held report stops the passive ones only for HOLD_LIMIT
   const HOLD_FIRST: bool       // it does stop them until then
@@ -89,11 +93,13 @@ module passive_events {
   pure def min(a: int, b: int): int = if (a < b) a else b
   pure def winsOf(l: List[Owed]): Set[Event] = l.foldl(Set(), (acc, o) => acc.union(Set(o.win)))
 
-  // One report more has named the events that are still owed.
-  pure def oneMore(l: List[Owed]): List[Owed] =
+  // One report more has named the events up to win that are still owed.
+  pure def oneMore(l: List[Owed], win: Event): List[Owed] =
     if (not(COUNT_REPLACED)) []
     else l.foldl([], (acc, o) =>
-      if (o.reports + 1 >= REPORTS) acc else acc.append({ ...o, reports: o.reports + 1 }))
+      if (o.win > win) acc.append(o)
+      else if (o.reports + 1 >= REPORTS) acc
+      else acc.append({ ...o, reports: o.reports + 1 }))
 
   // The passive reading of a poll: a new event starts a pair of reports of its
   // own, and is due at once.
@@ -127,17 +133,22 @@ module passive_events {
 
   // A report that names the tracked event, and with it those still owed.
   pure def acknowledge(s: State): State = {
-    val t = { ...s.track, reports: min(s.track.reports + 1, REPORTS), previous: oneMore(s.track.previous) }
+    val t = { ...s.track, reports: min(s.track.reports + 1, REPORTS), previous: oneMore(s.track.previous, s.track.win) }
     if (t.ended and t.reports >= REPORTS) { ...s, sinceEvent: EVERY, track: NO_TRACK }
     else { ...s, sinceEvent: 0, track: t }
   }
 
-  // An engine run's report: it was handed the findings win and rate.
+  // An engine run's report: it was handed the findings win and rate. It also names the
+  // events before win that are still owed, and counts for win and for those.
   pure def engineReport(s: State, win: Event, rate: bool): State = {
     val current = win != 0 and win == s.track.win
-    val events = Set(win).union(if (current) winsOf(s.track.previous) else Set()).exclude(Set(0))
+    val late = win != 0 and not(current) and COUNT_HELD and COUNT_REPLACED
+    val owed = if (current or late) winsOf(s.track.previous).filter(e => e < win) else Set()
+    val events = Set(win).union(owed).exclude(Set(0))
     val out = s.write({ kind: Engine, events: events, rate: rate })
-    val acked = if (current or (not(MATCH_WINDOW) and win != 0 and s.track.win != 0)) acknowledge(out) else out
+    val acked = if (current or (not(MATCH_WINDOW) and win != 0 and s.track.win != 0)) acknowledge(out)
+      else if (late) { ...out, track: { ...out.track, previous: oneMore(out.track.previous, win) } }
+      else out
     { ...acked, sinceRate: if (rate) 0 else acked.sinceRate }
   }
 
@@ -240,10 +251,11 @@ module passive_events {
   // An event that fewer than two reports named is not forgotten.
   val NoEventForgotten: bool = 1.to(s.counted).forall(e => s.named.get(e) < REPORTS implies s.owes(e))
 
-  // The daemon never counts a report for an event that did not name it.
-  val CountsAreHonest: bool = and {
-    s.tracked() implies s.track.reports <= s.named.get(s.track.win),
-    s.track.previous.foldl(true, (ok, o) => ok and o.reports <= s.named.get(o.win)),
+  // The daemon counts every report that named an event, and no other. So an event
+  // that is repeated after a newer one came is named by two reports, not by more.
+  val CountsAreExact: bool = and {
+    s.tracked() implies s.track.reports == s.named.get(s.track.win),
+    s.track.previous.foldl(true, (ok, o) => ok and o.reports == s.named.get(o.win)),
   }
 
   // A cause that is due waits for nothing but a held report, or for the next poll
@@ -305,67 +317,72 @@ module passive_events {
 
 module contract {
   import passive_events(EVENTS = 3, EVERY = 3, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = true).*
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 // The contract at the size that the liveness checks can handle.
 module small {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = true).*
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 // The contract with more events than the model checker could explore, for the
 // model-based test.
 module replayed {
   import passive_events(EVENTS = 12, EVERY = 4, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = true).*
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 // The contract without an assumption: reports that are due cannot be written.
 module lost_writes {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = false,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = true).*
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 // Each of the following is the contract without one mechanism.
 
 module ended_dropped {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = false, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = true).*
+    KEEP_ENDED = false, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 module replaced_dropped {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = false, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = true).*
+    KEEP_ENDED = true, KEEP_REPLACED = false, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 // A replaced event is repeated by one report only, as the daemon did up to 0.4.0.
 module replaced_repeated_once {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = false, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = true).*
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = false, COUNT_HELD = true, MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 module any_window {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = false,
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true, MATCH_WINDOW = false,
     LIMIT_HOLD = true, HOLD_FIRST = true).*
 }
 
 module endless_hold {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = false, HOLD_FIRST = true).*
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = false, HOLD_FIRST = true).*
 }
 
 module passive_first {
   import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
-    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, MATCH_WINDOW = true,
-    LIMIT_HOLD = true, HOLD_FIRST = false).*
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = true,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = false).*
+}
+
+module held_not_counted {
+  import passive_events(EVENTS = 2, EVERY = 2, HOLD_LIMIT = 2, WRITES_SUCCEED = true,
+    KEEP_ENDED = true, KEEP_REPLACED = true, COUNT_REPLACED = true, COUNT_HELD = false,
+    MATCH_WINDOW = true, LIMIT_HOLD = true, HOLD_FIRST = true).*
 }

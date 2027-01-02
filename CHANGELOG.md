@@ -18,12 +18,14 @@ becomes the notes of its GitHub Release (see
 
 ### Fixed
 
-- Every uncorrectable PCIe link error is now named by two reports. An error
-  that a newer one on the same link replaced before any report had named it was
+- An uncorrectable PCIe link error is now named by two reports also when a
+  newer one on the same link replaces it before any report has named it. It was
   named only once, and not at all if a third one followed before a report. The
   packaged alert rules need a code in two reports. This could happen when the
   report of an idle run was discarded. The evidence of `pcie_link_errors` can
-  now have more than one `previous uncorrectable window (…)`.
+  now have more than one `previous uncorrectable window (…)`. As before, a
+  passive report that cannot be written is not retried, and a restart forgets
+  the errors that are still owed a report.
 
 ## [0.4.0] - 2027-01-01
 

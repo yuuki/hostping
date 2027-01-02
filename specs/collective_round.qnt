@@ -32,10 +32,12 @@ module collective_round {
     block: int,
     writes: int,          // in this block
     moved: Set[int],      // the streams that completed a write since this one's snapshot
+    fresh: Set[int],      // the same since its own first write of this block began
     warm: bool,
     primed: bool,
     sampled: bool,        // took all its samples
-    covered: bool,        // in every block so far, every other stream completed a write
+    covered: bool,        // in every block so far, every other stream completed a write since the snapshot
+    loaded: bool,         // and since the first write of the block
   }
 
   type State = {
@@ -71,7 +73,7 @@ module collective_round {
 
   // The stream completed a write; every other one can see that.
   pure def wrote(s: State, id: int): State =
-    { ...s, streams: s.streams.keys().mapBy(other => val o = s.streams.get(other) { ...o, moved: o.moved.union(Set(id)) }) }
+    { ...s, streams: s.streams.keys().mapBy(other => val o = s.streams.get(other) { ...o, moved: o.moved.union(Set(id)), fresh: o.fresh.union(Set(id)) }) }
 
   // May the stream pass a barrier with this count? It waits otherwise.
   pure def passes(s: State, barrier: bool, count: int): bool =
@@ -97,7 +99,9 @@ module collective_round {
         else { ...wrote(s.withStream(id, { ...w, primed: true, pc: AtPrimed }), id), primed: s.primed + 1 }
       | AtPrimed => goto(if (s.failed) Exited else Snapshot)
       | Snapshot => s.withStream(id, { ...w, moved: Set(), writes: 0, pc: Sampling })
-      | Sampling => goto(if (s.failed) Exited else Writing)
+      | Sampling =>
+        if (s.failed) goto(Exited)
+        else s.withStream(id, { ...w, fresh: if (w.writes == 0) Set() else w.fresh, pc: Writing })
       | Writing =>
         if (not(writeOk)) goto(Failing)
         else wrote(s.withStream(id, { ...w, writes: w.writes + 1, pc: if (w.writes + 1 < WRITES) Sampling else Checking }), id)
@@ -105,7 +109,7 @@ module collective_round {
         val others = IDS.exclude(Set(id))
         val overlap = others.subseteq(w.moved)
         val last = w.block + 1 == BLOCKS
-        val after = { ...w, covered: w.covered and overlap }
+        val after = { ...w, covered: w.covered and overlap, loaded: w.loaded and others.subseteq(w.fresh) }
         if (OVERLAP_CHECK and not(overlap)) s.withStream(id, { ...after, pc: Failing })
         else if (not(last)) s.withStream(id, { ...after, block: w.block + 1, pc: Snapshot })
         else { ...s.withStream(id, { ...after, sampled: true, pc: if (TAIL_LOAD) Tail else Exited }), done: s.done + 1 }
@@ -122,8 +126,8 @@ module collective_round {
   var s: State
 
   action init = s' = {
-    streams: IDS.mapBy(id => { pc: NotStarted, block: 0, writes: 0, moved: Set(), warm: false, primed: false,
-      sampled: false, covered: true }),
+    streams: IDS.mapBy(id => { pc: NotStarted, block: 0, writes: 0, moved: Set(), fresh: Set(), warm: false, primed: false,
+      sampled: false, covered: true, loaded: true }),
     spawned: 0, spawnFailed: false, ready: 0, primed: 0, done: 0, failed: false,
   }
 
@@ -166,14 +170,18 @@ module collective_round {
   val SamplesAfterPrimers: bool = s.streams.keys().forall(id => s.streams.get(id).samples()
     implies s.streams.keys().forall(other => s.streams.get(other).primed))
 
-  // While a stream samples, no other one has stopped, unless the round has failed.
+  // While a stream samples, no other one has left, unless the round has failed.
   val LoadWhileSampling: bool = (s.streams.keys().exists(id => s.streams.get(id).samples())
     and s.streams.keys().exists(id => s.streams.get(id).pc == Exited)) implies s.failed
 
-  // In a valid round every stream took all samples, and in every block of them every
-  // other stream completed a write.
-  val ValidRoundIsLoaded: bool = valid implies
+  // In a valid round every stream took all samples, and every other stream completed a
+  // write between the snapshot and the end of every block.
+  val ValidRoundOverlaps: bool = valid implies
     s.streams.keys().forall(id => s.streams.get(id).sampled and s.streams.get(id).covered)
+
+  // Stronger, and false: that write came after the first sampled write of the block had
+  // begun. A stream can be held up between its snapshot and that write.
+  val ValidRoundIsLoaded: bool = valid implies s.streams.keys().forall(id => s.streams.get(id).loaded)
 
   // --------------------------------------------------------------- liveness
 
@@ -184,6 +192,18 @@ module collective_round {
   }
   temporal Ends: bool = eventually(joined)
   temporal RoundEnds: bool = Scheduled implies Ends
+
+  // The same without the assumption that every write ends.
+  action stepWithoutWrite(id: int): bool = all {
+    not(Set(Priming, Writing, TailWriting).contains(s.streams.get(id).pc)),
+    streamStep(id),
+  }
+  action anySpawn = { nondet ok = oneOf(Set(true, false)) spawn(ok) }
+  temporal WritesCanHang: bool = and {
+    anySpawn.weakFair(s),
+    IDS.forall(id => stepWithoutWrite(id).weakFair(s)),
+  }
+  temporal RoundEndsWithoutWrites: bool = WritesCanHang implies Ends
 
   // -------------------------------------------------------------- witnesses
   //
